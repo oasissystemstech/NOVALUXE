@@ -179,7 +179,11 @@ export async function processPosExchangeRate(
     if (!rpcResp.ok) {
       const err = await rpcResp.json().catch(() => ({}));
       const code = String(err?.code || '');
-      if (code === 'PGRST202' || code === '42883') {
+      const errMsg = String(err?.message || err?.error || '').trim();
+      if (
+        code === 'PGRST202' ||
+        (code === '42883' && errMsg.toLowerCase().includes('set_active_exchange_rate'))
+      ) {
         return {
           status: 503,
           body: {

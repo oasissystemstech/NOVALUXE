@@ -17,9 +17,11 @@
 --     allows 'In-Store', 'Voided', 'Refunded', and payment_status = 'Refunded'.
 --   - Adds append-only public.inventory_movements ledger + variant-parent stock
 --     consistency triggers + one-time idempotent initial_seed backfill.
---   - Deploys service_role-only POS RPCs: set_active_exchange_rate,
---     adjust_product_stock, void_pos_order (with strict paid-only Refunded
---     semantics), verify_order_payment, and create_pos_sale.
+--   - Deploys hardened POS RPCs supporting both verified backend (service_role)
+--     and direct authenticated staff JWT sessions (with strict auth.uid() ->
+--     admin_profiles is_active + role verification inside PostgreSQL):
+--     set_active_exchange_rate, adjust_product_stock, void_pos_order (with strict
+--     paid-only Refunded semantics), verify_order_payment, and create_pos_sale.
 --   - Triggers PostgREST schema cache reload on completion.
 -- ==============================================================================
 
@@ -327,20 +329,23 @@ as $$
   );
 $$;
 
-revoke all on function public.is_novaluxe_admin() from public, anon;
-grant execute on function public.is_novaluxe_admin() to authenticated, service_role;
+-- Boolean RLS helper functions check ap.user_id = auth.uid() (always false for anon),
+-- and must be executable by anon so existing TO public RLS policies on storefront tables
+-- (such as public.products) evaluate cleanly without throwing 42501 permission denied.
+revoke all on function public.is_novaluxe_admin() from public;
+grant execute on function public.is_novaluxe_admin() to anon, authenticated, service_role;
 
-revoke all on function public.is_novaluxe_manager_or_admin() from public, anon;
-grant execute on function public.is_novaluxe_manager_or_admin() to authenticated, service_role;
+revoke all on function public.is_novaluxe_manager_or_admin() from public;
+grant execute on function public.is_novaluxe_manager_or_admin() to anon, authenticated, service_role;
 
-revoke all on function public.is_novaluxe_super_admin() from public, anon;
-grant execute on function public.is_novaluxe_super_admin() to authenticated, service_role;
+revoke all on function public.is_novaluxe_super_admin() from public;
+grant execute on function public.is_novaluxe_super_admin() to anon, authenticated, service_role;
 
-revoke all on function public.is_novaluxe_pos_staff() from public, anon;
-grant execute on function public.is_novaluxe_pos_staff() to authenticated, service_role;
+revoke all on function public.is_novaluxe_pos_staff() from public;
+grant execute on function public.is_novaluxe_pos_staff() to anon, authenticated, service_role;
 
-revoke all on function public.is_novaluxe_inventory_staff() from public, anon;
-grant execute on function public.is_novaluxe_inventory_staff() to authenticated, service_role;
+revoke all on function public.is_novaluxe_inventory_staff() from public;
+grant execute on function public.is_novaluxe_inventory_staff() to anon, authenticated, service_role;
 
 -- ------------------------------------------------------------------------------
 -- 3. ADMINISTRATOR-CONFIGURED EXCHANGE RATES (USD -> LRD, LOCKED-DOWN WRITES)
@@ -349,7 +354,7 @@ grant execute on function public.is_novaluxe_inventory_staff() to authenticated,
 --    both public.exchange_rates and public.site_settings.general_config.
 -- ------------------------------------------------------------------------------
 create table if not exists public.exchange_rates (
-  id uuid primary key default uuid_generate_v4(),
+  id uuid primary key default gen_random_uuid(),
   base_currency text not null default 'USD',
   quote_currency text not null default 'LRD',
   rate numeric(12, 4) not null check (rate > 0),
@@ -515,7 +520,7 @@ create policy "POS staff can view order items"
   );
 
 -- Database-level order integrity guard: prevents direct client-side tampering on UPDATE
--- (Never runs on INSERT; service_role bypasses for audited backend workflows)
+-- (Never runs on INSERT; service_role and trusted SECURITY DEFINER POS RPCs bypass for audited workflows)
 create or replace function public.guard_orders_mutation()
 returns trigger
 language plpgsql
@@ -523,7 +528,8 @@ security definer
 set search_path = public
 as $$
 begin
-  if coalesce(auth.role(), '') = 'service_role' then
+  if coalesce(auth.role(), '') = 'service_role'
+     or current_setting('novaluxe.trusted_order_rpc', true) = '1' then
     return new;
   end if;
 
@@ -586,7 +592,7 @@ create trigger trg_guard_orders_mutation
 -- 5. SHARED APPEND-ONLY INVENTORY MOVEMENTS LEDGER
 -- ------------------------------------------------------------------------------
 create table if not exists public.inventory_movements (
-  id uuid primary key default uuid_generate_v4(),
+  id uuid primary key default gen_random_uuid(),
   product_id uuid references public.products(id) on delete set null,
   variant_id uuid references public.product_variants(id) on delete set null,
   product_name_snapshot text,
@@ -646,7 +652,7 @@ create index if not exists idx_inventory_movements_reference
   where reference_id is not null;
 
 alter table public.inventory_movements enable row level security;
-revoke insert, update, delete on table public.inventory_movements from public, anon, authenticated;
+revoke all on table public.inventory_movements from public, anon, authenticated;
 grant select on table public.inventory_movements to authenticated;
 grant all on table public.inventory_movements to service_role;
 
@@ -792,7 +798,7 @@ where pv.stock_quantity > 0
   );
 
 -- ------------------------------------------------------------------------------
--- 7. EXCHANGE RATE CONFIGURATION RPC (SERVICE_ROLE ONLY, ATOMIC SETTINGS SYNC)
+-- 7. EXCHANGE RATE CONFIGURATION RPC (SERVICE_ROLE OR AUTHENTICATED SUPER_ADMIN)
 -- ------------------------------------------------------------------------------
 drop function if exists public.set_active_exchange_rate(numeric, integer, text, text, text);
 
@@ -810,10 +816,35 @@ set search_path = public
 as $$
 declare
   v_step integer := coalesce(p_lrd_rounding_step, 5);
+  v_caller_role text := coalesce(auth.role(), '');
+  v_staff_profile public.admin_profiles%rowtype;
+  v_updated_by text := nullif(trim(coalesce(p_updated_by, '')), '');
+  v_updated_by_email text := nullif(trim(coalesce(p_updated_by_email, '')), '');
   v_inserted public.exchange_rates%rowtype;
 begin
-  if coalesce(auth.role(), '') <> 'service_role' then
-    raise exception 'Forbidden: set_active_exchange_rate may only be invoked by the authenticated backend server.' using errcode = '42501';
+  if v_caller_role = 'service_role' then
+    if v_updated_by is null then
+      raise exception 'Authenticated staff user ID is required when modifying the FX rate.' using errcode = '22023';
+    end if;
+  elsif v_caller_role = 'authenticated' and auth.uid() is not null then
+    select * into v_staff_profile
+    from public.admin_profiles ap
+    where ap.user_id = auth.uid()
+      and ap.is_active = true
+      and ap.role = 'super_admin'
+    limit 1;
+
+    if not found then
+      raise exception 'Forbidden: Active Super Admin account is required to modify the USD to LRD exchange rate.' using errcode = '42501';
+    end if;
+
+    v_updated_by := auth.uid()::text;
+    v_updated_by_email := nullif(
+      trim(coalesce(nullif(trim(v_staff_profile.email), ''), nullif(trim(auth.jwt()->>'email'), ''), '')),
+      ''
+    );
+  else
+    raise exception 'Forbidden: set_active_exchange_rate requires verified Super Admin authentication.' using errcode = '42501';
   end if;
 
   if p_rate is null or p_rate <= 0 or p_rate > 100000 then
@@ -822,10 +853,6 @@ begin
 
   if v_step not in (1, 5, 10, 50, 100) then
     raise exception 'Rounding step must be 1, 5, 10, 50, or 100 LRD.' using errcode = '22023';
-  end if;
-
-  if nullif(trim(coalesce(p_updated_by, '')), '') is null then
-    raise exception 'Authenticated staff user ID is required when modifying the FX rate.' using errcode = '22023';
   end if;
 
   update public.exchange_rates
@@ -849,8 +876,8 @@ begin
     round(p_rate, 4),
     v_step,
     true,
-    trim(p_updated_by),
-    nullif(trim(coalesce(p_updated_by_email, '')), ''),
+    v_updated_by,
+    v_updated_by_email,
     nullif(trim(coalesce(p_notes, '')), '')
   )
   returning * into v_inserted;
@@ -880,8 +907,8 @@ begin
 end;
 $$;
 
-revoke all on function public.set_active_exchange_rate(numeric, integer, text, text, text) from public, anon, authenticated;
-grant execute on function public.set_active_exchange_rate(numeric, integer, text, text, text) to service_role;
+revoke all on function public.set_active_exchange_rate(numeric, integer, text, text, text) from public, anon;
+grant execute on function public.set_active_exchange_rate(numeric, integer, text, text, text) to authenticated, service_role;
 
 -- ------------------------------------------------------------------------------
 -- 8. DEDICATED AUTHORIZED STOCK ADJUSTMENT RPC (SERVICE_ROLE ONLY)
@@ -905,6 +932,8 @@ security definer
 set search_path = public
 as $$
 declare
+  v_caller_role text := coalesce(auth.role(), '');
+  v_staff_profile public.admin_profiles%rowtype;
   v_type text := lower(trim(coalesce(p_adjustment_type, 'adjustment')));
   v_reason text := trim(coalesce(p_reason, ''));
   v_staff_id text := nullif(trim(coalesce(p_staff_user_id, '')), '');
@@ -919,12 +948,29 @@ declare
   v_parent_after integer;
   v_sku_snap text;
 begin
-  if coalesce(auth.role(), '') <> 'service_role' then
-    raise exception 'Forbidden: adjust_product_stock may only be invoked by the authenticated backend server.' using errcode = '42501';
-  end if;
+  if v_caller_role = 'service_role' then
+    if v_staff_id is null then
+      raise exception 'Individual staff user attribution is required for stock adjustments.' using errcode = '22023';
+    end if;
+  elsif v_caller_role = 'authenticated' and auth.uid() is not null then
+    select * into v_staff_profile
+    from public.admin_profiles ap
+    where ap.user_id = auth.uid()
+      and ap.is_active = true
+      and ap.role in ('super_admin', 'admin', 'manager', 'inventory_clerk')
+    limit 1;
 
-  if v_staff_id is null then
-    raise exception 'Individual staff user attribution is required for stock adjustments.' using errcode = '22023';
+    if not found then
+      raise exception 'Forbidden: Active inventory staff profile is required for stock adjustments.' using errcode = '42501';
+    end if;
+
+    v_staff_id := auth.uid()::text;
+    v_staff_email := nullif(
+      trim(coalesce(nullif(trim(v_staff_profile.email), ''), nullif(trim(auth.jwt()->>'email'), ''), '')),
+      ''
+    );
+  else
+    raise exception 'Forbidden: adjust_product_stock requires verified staff authentication.' using errcode = '42501';
   end if;
 
   if length(v_reason) < 3 or length(v_reason) > 300 then
@@ -1069,8 +1115,8 @@ begin
 end;
 $$;
 
-revoke all on function public.adjust_product_stock(uuid, uuid, text, integer, integer, integer, text, text, text) from public, anon, authenticated;
-grant execute on function public.adjust_product_stock(uuid, uuid, text, integer, integer, integer, text, text, text) to service_role;
+revoke all on function public.adjust_product_stock(uuid, uuid, text, integer, integer, integer, text, text, text) from public, anon;
+grant execute on function public.adjust_product_stock(uuid, uuid, text, integer, integer, integer, text, text, text) to authenticated, service_role;
 
 -- ------------------------------------------------------------------------------
 -- 9. ATOMIC POS VOID / REFUND RPC (SERVICE_ROLE ONLY, STRICT REFUND SEMANTICS)
@@ -1090,6 +1136,8 @@ security definer
 set search_path = public
 as $$
 declare
+  v_caller_role text := coalesce(auth.role(), '');
+  v_staff_profile public.admin_profiles%rowtype;
   v_order_ref text := upper(trim(coalesce(p_order_reference, '')));
   v_target_status text := initcap(trim(coalesce(p_target_status, 'Voided')));
   v_reason text := trim(coalesce(p_reason, ''));
@@ -1104,12 +1152,29 @@ declare
   v_sku_snap text;
   v_restored_count integer := 0;
 begin
-  if coalesce(auth.role(), '') <> 'service_role' then
-    raise exception 'Forbidden: void_pos_order may only be invoked by the authenticated backend server.' using errcode = '42501';
-  end if;
+  if v_caller_role = 'service_role' then
+    if v_staff_id is null then
+      raise exception 'Individual staff attribution is required to void or refund a POS sale.' using errcode = '22023';
+    end if;
+  elsif v_caller_role = 'authenticated' and auth.uid() is not null then
+    select * into v_staff_profile
+    from public.admin_profiles ap
+    where ap.user_id = auth.uid()
+      and ap.is_active = true
+      and ap.role in ('super_admin', 'admin', 'manager')
+    limit 1;
 
-  if v_staff_id is null then
-    raise exception 'Individual staff attribution is required to void or refund a POS sale.' using errcode = '22023';
+    if not found then
+      raise exception 'Forbidden: Active Manager, Admin, or Super Admin role is required to void or refund a POS sale.' using errcode = '42501';
+    end if;
+
+    v_staff_id := auth.uid()::text;
+    v_staff_email := nullif(
+      trim(coalesce(nullif(trim(v_staff_profile.email), ''), nullif(trim(auth.jwt()->>'email'), ''), '')),
+      ''
+    );
+  else
+    raise exception 'Forbidden: void_pos_order requires verified supervisor authentication.' using errcode = '42501';
   end if;
 
   if v_target_status not in ('Voided', 'Refunded') then
@@ -1226,6 +1291,7 @@ begin
     end if;
   end loop;
 
+  perform set_config('novaluxe.trusted_order_rpc', '1', true);
   update public.orders
   set
     order_status = v_target_status,
@@ -1240,6 +1306,7 @@ begin
     stock_restored_at = v_now
   where id = v_order.id
   returning * into v_order;
+  perform set_config('novaluxe.trusted_order_rpc', '0', true);
 
   return jsonb_build_object(
     'id', v_order.id,
@@ -1257,8 +1324,8 @@ begin
 end;
 $$;
 
-revoke all on function public.void_pos_order(text, text, text, text, text) from public, anon, authenticated;
-grant execute on function public.void_pos_order(text, text, text, text, text) to service_role;
+revoke all on function public.void_pos_order(text, text, text, text, text) from public, anon;
+grant execute on function public.void_pos_order(text, text, text, text, text) to authenticated, service_role;
 
 -- ------------------------------------------------------------------------------
 -- 10. AUTHORIZED EXTERNAL PAYMENT VERIFICATION RPC (SERVICE_ROLE ONLY)
@@ -1277,6 +1344,8 @@ security definer
 set search_path = public
 as $$
 declare
+  v_caller_role text := coalesce(auth.role(), '');
+  v_staff_profile public.admin_profiles%rowtype;
   v_order_ref text := upper(trim(coalesce(p_order_reference, '')));
   v_payment_ref text := nullif(trim(coalesce(p_payment_reference, '')), '');
   v_staff_id text := nullif(trim(coalesce(p_staff_user_id, '')), '');
@@ -1284,12 +1353,29 @@ declare
   v_now timestamp with time zone := timezone('utc'::text, now());
   v_order public.orders%rowtype;
 begin
-  if coalesce(auth.role(), '') <> 'service_role' then
-    raise exception 'Forbidden: verify_order_payment may only be invoked by the authenticated backend server.' using errcode = '42501';
-  end if;
+  if v_caller_role = 'service_role' then
+    if v_staff_id is null then
+      raise exception 'Individual staff attribution is required to verify a payment.' using errcode = '22023';
+    end if;
+  elsif v_caller_role = 'authenticated' and auth.uid() is not null then
+    select * into v_staff_profile
+    from public.admin_profiles ap
+    where ap.user_id = auth.uid()
+      and ap.is_active = true
+      and ap.role in ('super_admin', 'admin', 'manager')
+    limit 1;
 
-  if v_staff_id is null then
-    raise exception 'Individual staff attribution is required to verify a payment.' using errcode = '22023';
+    if not found then
+      raise exception 'Forbidden: Active Manager, Admin, or Super Admin role is required to verify payments.' using errcode = '42501';
+    end if;
+
+    v_staff_id := auth.uid()::text;
+    v_staff_email := nullif(
+      trim(coalesce(nullif(trim(v_staff_profile.email), ''), nullif(trim(auth.jwt()->>'email'), ''), '')),
+      ''
+    );
+  else
+    raise exception 'Forbidden: verify_order_payment requires verified supervisor authentication.' using errcode = '42501';
   end if;
 
   select * into v_order
@@ -1316,6 +1402,7 @@ begin
     );
   end if;
 
+  perform set_config('novaluxe.trusted_order_rpc', '1', true);
   update public.orders
   set
     payment_status = 'Paid',
@@ -1329,6 +1416,7 @@ begin
     end
   where id = v_order.id
   returning * into v_order;
+  perform set_config('novaluxe.trusted_order_rpc', '0', true);
 
   return jsonb_build_object(
     'id', v_order.id,
@@ -1344,8 +1432,8 @@ begin
 end;
 $$;
 
-revoke all on function public.verify_order_payment(text, text, text, text) from public, anon, authenticated;
-grant execute on function public.verify_order_payment(text, text, text, text) to service_role;
+revoke all on function public.verify_order_payment(text, text, text, text) from public, anon;
+grant execute on function public.verify_order_payment(text, text, text, text) to authenticated, service_role;
 
 -- ------------------------------------------------------------------------------
 -- 11. ATOMIC PHYSICAL POS SALE RPC (SERVICE_ROLE ONLY, 14-ARG SIGNATURE)
@@ -1376,6 +1464,8 @@ security definer
 set search_path = public
 as $$
 declare
+  v_caller_role text := coalesce(auth.role(), '');
+  v_staff_profile public.admin_profiles%rowtype;
   v_currency text := upper(trim(coalesce(p_currency, 'USD')));
   v_payment_method text := trim(coalesce(p_payment_method, 'Cash'));
   v_payment_ref text := nullif(trim(coalesce(p_payment_reference, '')), '');
@@ -1394,15 +1484,19 @@ declare
   v_rounding_step integer := 5;
   v_norm_items jsonb;
   v_req_fingerprint text;
-  v_existing_order record;
+  v_existing_order public.orders%rowtype;
   v_existing_items jsonb;
+  v_item_row record;
   v_item jsonb;
   v_qty integer;
   v_product_id_raw text;
   v_variant_id_raw text;
-  v_product record;
-  v_variant record;
+  v_product public.products%rowtype;
+  v_variant public.product_variants%rowtype;
   v_has_variants boolean;
+  v_resolved_variant_id uuid;
+  v_resolved_sku text;
+  v_resolved_barcode text;
   v_unit_price_usd numeric(14, 2);
   v_unit_price numeric(14, 2);
   v_line_subtotal numeric(14, 2);
@@ -1423,12 +1517,35 @@ declare
   v_persisted_items jsonb;
   v_stock_before integer;
 begin
-  if coalesce(auth.role(), '') <> 'service_role' then
-    raise exception 'Forbidden: create_pos_sale may only be invoked by the authenticated backend server.' using errcode = '42501';
-  end if;
+  if v_caller_role = 'service_role' then
+    if v_staff_id is null then
+      raise exception 'Individual staff user attribution is required for POS checkout.' using errcode = '22023';
+    end if;
+  elsif v_caller_role = 'authenticated' and auth.uid() is not null then
+    select * into v_staff_profile
+    from public.admin_profiles ap
+    where ap.user_id = auth.uid()
+      and ap.is_active = true
+      and ap.role in ('super_admin', 'admin', 'manager', 'cashier')
+    limit 1;
 
-  if v_staff_id is null then
-    raise exception 'Individual staff user attribution is required for POS checkout.' using errcode = '22023';
+    if not found then
+      raise exception 'Forbidden: Active POS staff account (cashier, manager, admin, or super_admin) is required for POS checkout.' using errcode = '42501';
+    end if;
+
+    -- Derive staff attribution strictly from verified auth.uid() + admin_profiles (never trust client-supplied staff arguments)
+    v_staff_id := auth.uid()::text;
+    v_staff_email := nullif(
+      trim(coalesce(nullif(trim(v_staff_profile.email), ''), nullif(trim(auth.jwt()->>'email'), ''), '')),
+      ''
+    );
+    v_staff_name := coalesce(
+      nullif(trim(v_staff_profile.full_name), ''),
+      v_staff_email,
+      'Store Staff'
+    );
+  else
+    raise exception 'Forbidden: create_pos_sale requires verified POS staff authentication.' using errcode = '42501';
   end if;
 
   if v_req_id is null or length(v_req_id) < 8 or length(v_req_id) > 128 then
@@ -1453,10 +1570,10 @@ begin
 
   with aggregated as (
     select
-      lower(trim(coalesce(elem->>'productId', ''))) as pid,
-      lower(trim(coalesce(elem->>'variantId', ''))) as vid,
-      sum(coalesce((elem->>'quantity')::integer, 0))::integer as qty
-    from jsonb_array_elements(p_items) as elem
+      lower(trim(coalesce(t.elem->>'productId', ''))) as pid,
+      lower(trim(coalesce(t.elem->>'variantId', ''))) as vid,
+      sum(coalesce((t.elem->>'quantity')::integer, 0))::integer as qty
+    from jsonb_array_elements(p_items) as t(elem)
     group by 1, 2
   )
   select
@@ -1583,7 +1700,7 @@ begin
     v_discount_input := round(v_discount_input / v_rounding_step) * v_rounding_step;
   end if;
 
-  v_order_ref := 'NVL-POS-' || to_char(v_now, 'YYYY') || '-' || upper(substr(replace(uuid_generate_v4()::text, '-', ''), 1, 6));
+  v_order_ref := 'NVL-POS-' || to_char(v_now, 'YYYY') || '-' || upper(substr(replace(gen_random_uuid()::text, '-', ''), 1, 6));
 
   if v_cust_phone is not null or v_cust_name <> 'Walk-In Customer' then
     insert into public.customers (full_name, phone, email)
@@ -1652,11 +1769,12 @@ begin
   )
   returning id into v_order_id;
 
-  for v_item in
-    select value as elem
-    from jsonb_array_elements(v_norm_items) as elem
-    order by elem->>'productId' asc, elem->>'variantId' asc
+  for v_item_row in
+    select t.elem as item
+    from jsonb_array_elements(v_norm_items) as t(elem)
+    order by t.elem->>'productId' asc, t.elem->>'variantId' asc
   loop
+    v_item := v_item_row.item;
     v_product_id_raw := trim(coalesce(v_item->>'productId', ''));
     v_variant_id_raw := trim(coalesce(v_item->>'variantId', ''));
     v_qty := coalesce((v_item->>'quantity')::integer, 0);
@@ -1674,7 +1792,7 @@ begin
     where p.id = v_product_id_raw::uuid
     for update;
 
-    if v_product.id is null then
+    if not found then
       raise exception 'Product "%" was not found in the live catalog.', v_product_id_raw using errcode = '22023';
     end if;
 
@@ -1683,6 +1801,9 @@ begin
     end if;
 
     v_variant := null;
+    v_resolved_variant_id := null;
+    v_resolved_sku := v_product.sku;
+    v_resolved_barcode := v_product.barcode;
     v_selected_variant := null;
     v_unit_price_usd := round(v_product.price, 2);
 
@@ -1700,7 +1821,7 @@ begin
       where pv.id = v_variant_id_raw::uuid and pv.product_id = v_product.id
       for update;
 
-      if v_variant.id is null then
+      if not found then
         raise exception 'Invalid variant selected for "%".', v_product.name using errcode = '22023';
       end if;
 
@@ -1709,6 +1830,9 @@ begin
       end if;
 
       v_stock_before := v_variant.stock_quantity;
+      v_resolved_variant_id := v_variant.id;
+      v_resolved_sku := coalesce(nullif(trim(v_variant.sku), ''), v_product.sku);
+      v_resolved_barcode := coalesce(nullif(trim(v_variant.barcode), ''), v_product.barcode);
       v_unit_price_usd := round(v_product.price + coalesce(v_variant.price_adjustment, 0.00), 2);
       v_selected_variant := v_variant.variant_name || ': ' || v_variant.variant_value;
 
@@ -1756,9 +1880,9 @@ begin
       performed_by, performed_by_email
     ) values (
       v_product.id,
-      case when v_has_variants then v_variant.id else null end,
+      v_resolved_variant_id,
       v_product.name,
-      coalesce(nullif(trim(case when v_has_variants then v_variant.sku else null end), ''), v_product.sku),
+      v_resolved_sku,
       'pos_sale',
       -v_qty,
       v_stock_before,
@@ -1774,11 +1898,11 @@ begin
     v_validated_items := v_validated_items || jsonb_build_array(
       jsonb_build_object(
         'productId', v_product.id,
-        'variantId', case when v_has_variants then v_variant.id else null end,
+        'variantId', v_resolved_variant_id,
         'productName', v_product.name,
         'selectedVariant', v_selected_variant,
-        'skuSnapshot', coalesce(nullif(trim(case when v_has_variants then v_variant.sku else null end), ''), v_product.sku),
-        'barcodeSnapshot', coalesce(nullif(trim(case when v_has_variants then v_variant.barcode else null end), ''), v_product.barcode),
+        'skuSnapshot', v_resolved_sku,
+        'barcodeSnapshot', v_resolved_barcode,
         'quantity', v_qty,
         'unitPrice', v_unit_price,
         'subtotal', v_line_subtotal
@@ -1814,6 +1938,7 @@ begin
     v_order_status := 'Confirmed';
   end if;
 
+  perform set_config('novaluxe.trusted_order_rpc', '1', true);
   update public.orders
   set
     subtotal = v_subtotal,
@@ -1830,6 +1955,7 @@ begin
     payment_verified_by = case when v_payment_status = 'Paid' then v_staff_id else null end,
     payment_verified_by_email = case when v_payment_status = 'Paid' then v_staff_email else null end
   where id = v_order_id;
+  perform set_config('novaluxe.trusted_order_rpc', '0', true);
 
   insert into public.order_items (
     order_id,
@@ -1845,16 +1971,16 @@ begin
   )
   select
     v_order_id,
-    (elem->>'productId')::uuid,
-    nullif(elem->>'variantId', '')::uuid,
-    elem->>'productName',
-    nullif(elem->>'selectedVariant', ''),
-    nullif(elem->>'skuSnapshot', ''),
-    nullif(elem->>'barcodeSnapshot', ''),
-    (elem->>'quantity')::integer,
-    (elem->>'unitPrice')::numeric(14, 2),
-    (elem->>'subtotal')::numeric(14, 2)
-  from jsonb_array_elements(v_validated_items) as elem;
+    (t.elem->>'productId')::uuid,
+    nullif(t.elem->>'variantId', '')::uuid,
+    t.elem->>'productName',
+    nullif(t.elem->>'selectedVariant', ''),
+    nullif(t.elem->>'skuSnapshot', ''),
+    nullif(t.elem->>'barcodeSnapshot', ''),
+    (t.elem->>'quantity')::integer,
+    (t.elem->>'unitPrice')::numeric(14, 2),
+    (t.elem->>'subtotal')::numeric(14, 2)
+  from jsonb_array_elements(v_validated_items) as t(elem);
 
   select coalesce(
     jsonb_agg(
@@ -1916,11 +2042,11 @@ $$;
 
 revoke all on function public.create_pos_sale(
   jsonb, text, text, numeric, numeric, text, text, text, text, text, text, text, text, text
-) from public, anon, authenticated;
+) from public, anon;
 
 grant execute on function public.create_pos_sale(
   jsonb, text, text, numeric, numeric, text, text, text, text, text, text, text, text, text
-) to service_role;
+) to authenticated, service_role;
 
 -- ------------------------------------------------------------------------------
 -- 12. EXPLICIT SECURITY DEFINER OWNERSHIP ALIGNMENT

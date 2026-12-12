@@ -97,7 +97,10 @@ export async function processPosVoid(
       if (!rpcResp.ok) {
         const errCode = String(rpcBody?.code || '');
         const errMsg = String(rpcBody?.message || rpcBody?.error || '').trim();
-        if (errCode === 'PGRST202' || errCode === '42883') {
+        if (
+          errCode === 'PGRST202' ||
+          (errCode === '42883' && errMsg.toLowerCase().includes('verify_order_payment'))
+        ) {
           return {
             status: 503,
             body: {
@@ -156,7 +159,10 @@ export async function processPosVoid(
     if (!rpcResp.ok) {
       const errCode = String(rpcBody?.code || '');
       const errMsg = String(rpcBody?.message || rpcBody?.error || '').trim();
-      if (errCode === 'PGRST202' || errCode === '42883') {
+      if (
+        errCode === 'PGRST202' ||
+        (errCode === '42883' && errMsg.toLowerCase().includes('void_pos_order'))
+      ) {
         return {
           status: 503,
           body: {

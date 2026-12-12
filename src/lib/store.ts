@@ -1496,6 +1496,56 @@ class StoreRepository {
     return mapped;
   }
 
+  private async parseApiResponseSafe(res: Response): Promise<{
+    data: any;
+    rawText: string;
+    shouldFallbackToRpc: boolean;
+    isHtmlResponse: boolean;
+  }> {
+    const contentType = (res.headers.get('content-type') || '').toLowerCase();
+    const rawText = await res.text().catch(() => '');
+    const trimmed = rawText.trim();
+    const isHtmlResponse =
+      contentType.includes('text/html') ||
+      trimmed.startsWith('<!') ||
+      trimmed.startsWith('<html') ||
+      trimmed.startsWith('<');
+
+    let data: any = {};
+    if (trimmed && !isHtmlResponse) {
+      try {
+        data = JSON.parse(trimmed);
+      } catch {
+        data = {};
+      }
+    }
+
+    const missingServiceKey =
+      res.status === 503 &&
+      typeof data?.error === 'string' &&
+      data.error.includes('SUPABASE_SERVICE_ROLE_KEY');
+
+    const shouldFallbackToRpc =
+      isHtmlResponse ||
+      res.status === 404 ||
+      res.status === 405 ||
+      missingServiceKey;
+
+    return { data, rawText, shouldFallbackToRpc, isHtmlResponse };
+  }
+
+  private formatPosRpcError(err: any, fnName: string, fallbackMsg: string): string {
+    const code = String(err?.code || '');
+    const msg = String(err?.message || '').trim();
+    if (code === 'PGRST202' || (code === '42883' && msg.toLowerCase().includes(fnName))) {
+      return `POS database function (${fnName}) is not deployed in Supabase yet. Run migration 20261212_pos_only_deployment.sql in Supabase SQL Editor.`;
+    }
+    if (code === '42501' && msg.toLowerCase().includes('authenticated backend server')) {
+      return `Please run the updated supabase/migrations/20261212_pos_only_deployment.sql in Supabase SQL Editor to enable direct verified staff POS checkout.`;
+    }
+    return msg || fallbackMsg;
+  }
+
   async fetchActiveExchangeRateAsync(): Promise<ExchangeRateInfo> {
     const token = await this.readIndividualStaffJwt();
     const settingsRate = Number(this.getSettings().usdToLrdRate);
@@ -1507,7 +1557,7 @@ class StoreRepository {
           method: 'GET',
           headers: { Authorization: `Bearer ${token}` }
         });
-        const data = await res.json().catch(() => ({}));
+        const { data } = await this.parseApiResponseSafe(res);
         if (res.ok && data?.success) {
           return {
             configured: Boolean(data.configured && Number(data.rate) > 0),
@@ -1519,7 +1569,33 @@ class StoreRepository {
           };
         }
       } catch {
-        // Fallback to configured site_settings value only if explicitly positive
+        // Fall through to direct RLS-protected exchange_rates query
+      }
+
+      if (supabase && isSupabaseConfigured) {
+        try {
+          const { data: rows, error } = await supabase
+            .from('exchange_rates')
+            .select('rate, lrd_rounding_step, updated_by_email, created_at, notes')
+            .eq('base_currency', 'USD')
+            .eq('quote_currency', 'LRD')
+            .eq('is_active', true)
+            .order('created_at', { ascending: false })
+            .limit(1);
+
+          if (!error && Array.isArray(rows) && rows.length > 0 && Number(rows[0].rate) > 0) {
+            return {
+              configured: true,
+              rate: Number(rows[0].rate),
+              lrdRoundingStep: Number(rows[0].lrd_rounding_step || settingsStep || 5),
+              updatedByEmail: rows[0].updated_by_email || null,
+              updatedAt: rows[0].created_at || null,
+              notes: rows[0].notes || null
+            };
+          }
+        } catch {
+          // Fallback to configured site_settings value only if explicitly positive
+        }
       }
     }
 
@@ -1550,33 +1626,74 @@ class StoreRepository {
       );
     }
 
-    const res = await fetch('/api/pos/exchange-rate', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`
-      },
-      body: JSON.stringify(payload)
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok || !data?.success) {
-      throw new Error(data?.error || 'Failed to update exchange rate.');
+    let saved: any = null;
+    let shouldTryRpc = false;
+
+    try {
+      const res = await fetch('/api/pos/exchange-rate', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`
+        },
+        body: JSON.stringify(payload)
+      });
+      const parsed = await this.parseApiResponseSafe(res);
+      if (res.ok && parsed.data?.success) {
+        saved = parsed.data;
+      } else if (parsed.shouldFallbackToRpc) {
+        shouldTryRpc = true;
+      } else {
+        throw new Error(parsed.data?.error || 'Failed to update exchange rate.');
+      }
+    } catch (err: any) {
+      if (err instanceof TypeError) {
+        shouldTryRpc = true;
+      } else {
+        throw err;
+      }
+    }
+
+    if (!saved && shouldTryRpc) {
+      if (!supabase || !isSupabaseConfigured) {
+        throw new Error('Supabase client is not configured to update the exchange rate.');
+      }
+      const { data: rpcData, error } = await supabase.rpc('set_active_exchange_rate', {
+        p_rate: Math.round(Number(payload.rate) * 10000) / 10000,
+        p_lrd_rounding_step: Number(payload.lrdRoundingStep || 5),
+        p_updated_by: null,
+        p_updated_by_email: null,
+        p_notes: payload.notes?.trim() || null
+      });
+      if (error) {
+        throw new Error(
+          this.formatPosRpcError(error, 'set_active_exchange_rate', 'Failed to update exchange rate.')
+        );
+      }
+      const unwrapped = Array.isArray(rpcData) ? rpcData[0] : rpcData;
+      saved = {
+        rate: Number(unwrapped?.rate ?? payload.rate),
+        lrdRoundingStep: Number(unwrapped?.lrdRoundingStep ?? payload.lrdRoundingStep ?? 5),
+        updatedByEmail: unwrapped?.updatedByEmail || null,
+        updatedAt: unwrapped?.createdAt || new Date().toISOString(),
+        notes: unwrapped?.notes ?? (payload.notes?.trim() || null)
+      };
     }
 
     const currentSettings = this.getSettings();
     this.set(STORAGE_KEYS.SETTINGS, {
       ...currentSettings,
-      usdToLrdRate: Number(data.rate),
-      lrdRoundingStep: Number(data.lrdRoundingStep || 5)
+      usdToLrdRate: Number(saved.rate),
+      lrdRoundingStep: Number(saved.lrdRoundingStep || 5)
     });
 
     return {
       configured: true,
-      rate: Number(data.rate),
-      lrdRoundingStep: Number(data.lrdRoundingStep || 5),
-      updatedByEmail: data.updatedByEmail || null,
-      updatedAt: data.updatedAt || null,
-      notes: data.notes || null
+      rate: Number(saved.rate),
+      lrdRoundingStep: Number(saved.lrdRoundingStep || 5),
+      updatedByEmail: saved.updatedByEmail || null,
+      updatedAt: saved.updatedAt || null,
+      notes: saved.notes || null
     };
   }
 
@@ -1592,11 +1709,61 @@ class StoreRepository {
         method: 'GET',
         headers: { Authorization: `Bearer ${token}` }
       });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data?.success || !Array.isArray(data.sales)) {
+      const parsed = await this.parseApiResponseSafe(res);
+      if (res.ok && parsed.data?.success && Array.isArray(parsed.data.sales)) {
+        const mapped = parsed.data.sales.map((row: any) => this.mapOrderRow(row));
+        const nonPos = this.getOrders().filter(o => o.salesChannel !== 'pos');
+        this.set(STORAGE_KEYS.ORDERS, [...nonPos, ...mapped]);
+        return mapped;
+      }
+      if (!parsed.shouldFallbackToRpc) {
         return cachedPosSales;
       }
-      const mapped = data.sales.map((row: any) => this.mapOrderRow(row));
+    } catch {
+      // Fall through to RLS-protected direct query
+    }
+
+    if (!supabase || !isSupabaseConfigured) {
+      return cachedPosSales;
+    }
+
+    try {
+      const { data: authData } = await supabase.auth.getUser();
+      let staffRole: string | null = null;
+      if (authData?.user?.id) {
+        const { data: profile } = await supabase
+          .from('admin_profiles')
+          .select('role')
+          .eq('user_id', authData.user.id)
+          .eq('is_active', true)
+          .maybeSingle();
+        staffRole = profile?.role || null;
+      }
+
+      const { data: rows, error } = await supabase
+        .from('orders')
+        .select('*, order_items(*)')
+        .eq('sales_channel', 'pos')
+        .order('created_at', { ascending: false })
+        .limit(30);
+
+      if (error || !Array.isArray(rows)) {
+        return cachedPosSales;
+      }
+
+      const safeRows =
+        staffRole === 'cashier'
+          ? rows.map((row: any) => ({
+              ...row,
+              customer_name: row.customer_name || 'Walk-in Customer',
+              customer_phone: null,
+              customer_email: null,
+              customer_address: null,
+              customer_notes: null
+            }))
+          : rows;
+
+      const mapped = safeRows.map((row: any) => this.mapOrderRow(row));
       const nonPos = this.getOrders().filter(o => o.salesChannel !== 'pos');
       this.set(STORAGE_KEYS.ORDERS, [...nonPos, ...mapped]);
       return mapped;
@@ -1625,41 +1792,115 @@ class StoreRepository {
       );
     }
 
-    const res = await fetch('/api/pos/checkout', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`
-      },
-      body: JSON.stringify({
-        items: payload.items.map(i => ({
-          productId: i.productId,
-          variantId: i.variantId || undefined,
-          quantity: i.quantity
-        })),
-        currency: payload.currency,
-        paymentMethod: payload.paymentMethod,
-        amountTendered: payload.amountTendered,
-        discountAmount: payload.discountAmount,
-        discountReason: payload.discountReason || undefined,
-        paymentReference: payload.paymentReference || undefined,
-        customerName: payload.customerName || undefined,
-        customerPhone: payload.customerPhone || undefined,
-        customerNotes: payload.customerNotes || undefined,
-        clientRequestId: payload.clientRequestId
-      })
-    });
+    const sanitizedItems = payload.items.map(i => ({
+      productId: i.productId,
+      variantId: i.variantId || '',
+      quantity: i.quantity
+    }));
 
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok || !data?.success || !data?.receipt) {
-      throw new Error(data?.error || `Failed to complete POS checkout (${res.status}).`);
+    let rawReceipt: any = null;
+    let idempotentReplay = false;
+    let shouldTryRpc = false;
+
+    try {
+      const res = await fetch('/api/pos/checkout', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`
+        },
+        body: JSON.stringify({
+          items: payload.items.map(i => ({
+            productId: i.productId,
+            variantId: i.variantId || undefined,
+            quantity: i.quantity
+          })),
+          currency: payload.currency,
+          paymentMethod: payload.paymentMethod,
+          amountTendered: payload.amountTendered,
+          discountAmount: payload.discountAmount,
+          discountReason: payload.discountReason || undefined,
+          paymentReference: payload.paymentReference || undefined,
+          customerName: payload.customerName || undefined,
+          customerPhone: payload.customerPhone || undefined,
+          customerNotes: payload.customerNotes || undefined,
+          clientRequestId: payload.clientRequestId
+        })
+      });
+
+      const { data, rawText, shouldFallbackToRpc } = await this.parseApiResponseSafe(res);
+
+      if (res.ok && data?.success && data?.receipt) {
+        rawReceipt = data.receipt;
+        idempotentReplay = Boolean(data.idempotentReplay);
+      } else if (shouldFallbackToRpc || (res.ok && Array.isArray(data?.sales))) {
+        shouldTryRpc = true;
+      } else {
+        if (data?.error) {
+          throw new Error(String(data.error));
+        }
+        const snippet = rawText.trim().slice(0, 140);
+        throw new Error(
+          snippet
+            ? `Failed to complete POS checkout (${res.status}): ${snippet}`
+            : `Failed to complete POS checkout (${res.status}).`
+        );
+      }
+    } catch (err: any) {
+      if (err instanceof TypeError) {
+        shouldTryRpc = true;
+      } else {
+        throw err;
+      }
     }
 
-    const mappedReceipt = this.mapOrderRow(data.receipt);
+    if (!rawReceipt && shouldTryRpc) {
+      if (!supabase || !isSupabaseConfigured) {
+        throw new Error(
+          'POS checkout API is unavailable and Supabase client is not configured.'
+        );
+      }
+
+      const { data: rpcData, error } = await supabase.rpc('create_pos_sale', {
+        p_items: sanitizedItems,
+        p_currency: payload.currency,
+        p_payment_method: payload.paymentMethod,
+        p_amount_tendered: Math.round(Number(payload.amountTendered || 0) * 100) / 100,
+        p_discount_amount: Math.round(Number(payload.discountAmount || 0) * 100) / 100,
+        p_discount_reason: payload.discountReason?.trim() || null,
+        p_payment_reference: payload.paymentReference?.trim() || null,
+        p_customer_name: payload.customerName?.trim() || null,
+        p_customer_phone: payload.customerPhone?.trim() || null,
+        p_customer_notes: payload.customerNotes?.trim() || null,
+        p_staff_user_id: null,
+        p_staff_email: null,
+        p_staff_name: null,
+        p_client_request_id: payload.clientRequestId
+      });
+
+      if (error) {
+        throw new Error(
+          this.formatPosRpcError(
+            error,
+            'create_pos_sale',
+            'Unable to complete POS sale. Please verify stock and payment details.'
+          )
+        );
+      }
+
+      const unwrapped = Array.isArray(rpcData) ? rpcData[0] : rpcData;
+      if (!unwrapped?.id || !unwrapped?.orderReference) {
+        throw new Error('Database returned an incomplete POS receipt confirmation.');
+      }
+      rawReceipt = unwrapped;
+      idempotentReplay = Boolean(unwrapped.idempotentReplay);
+    }
+
+    const mappedReceipt = this.mapOrderRow(rawReceipt);
     this.recordConfirmedOrderLocally(mappedReceipt);
     return {
       receipt: mappedReceipt,
-      idempotentReplay: Boolean(data.idempotentReplay)
+      idempotentReplay
     };
   }
 
@@ -1745,33 +1986,68 @@ class StoreRepository {
       throw new Error('Individual Supabase Auth supervisor sign-in is required to void or refund a POS sale.');
     }
 
+    const refUpper = payload.orderReference.trim().toUpperCase();
     const targetStatus: Order['orderStatus'] = payload.action === 'refund' ? 'Refunded' : 'Voided';
-    const res = await fetch('/api/pos/void', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`
-      },
-      body: JSON.stringify({
-        action: payload.action,
-        orderReference: payload.orderReference.trim().toUpperCase(),
-        targetStatus,
-        reason: payload.reason.trim()
-      })
-    });
 
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok || !data?.success) {
-      throw new Error(data?.error || 'Failed to void or refund POS receipt.');
+    let v: any = null;
+    let shouldTryRpc = false;
+
+    try {
+      const res = await fetch('/api/pos/void', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`
+        },
+        body: JSON.stringify({
+          action: payload.action,
+          orderReference: refUpper,
+          targetStatus,
+          reason: payload.reason.trim()
+        })
+      });
+
+      const parsed = await this.parseApiResponseSafe(res);
+      if (res.ok && parsed.data?.success) {
+        v = parsed.data.voidedOrder;
+      } else if (parsed.shouldFallbackToRpc) {
+        shouldTryRpc = true;
+      } else {
+        throw new Error(parsed.data?.error || 'Failed to void or refund POS receipt.');
+      }
+    } catch (err: any) {
+      if (err instanceof TypeError) {
+        shouldTryRpc = true;
+      } else {
+        throw err;
+      }
     }
 
-    const v = data.voidedOrder;
-    const refUpper = payload.orderReference.trim().toUpperCase();
+    if (!v && shouldTryRpc) {
+      if (!supabase || !isSupabaseConfigured) {
+        throw new Error('Supabase client is not configured to void or refund POS receipts.');
+      }
+      const { data: rpcData, error } = await supabase.rpc('void_pos_order', {
+        p_order_reference: refUpper,
+        p_target_status: targetStatus,
+        p_reason: payload.reason.trim(),
+        p_staff_user_id: null,
+        p_staff_email: null
+      });
+      if (error) {
+        throw new Error(
+          this.formatPosRpcError(error, 'void_pos_order', 'Failed to void or refund POS receipt.')
+        );
+      }
+      v = Array.isArray(rpcData) ? rpcData[0] : rpcData;
+    }
+
     const orders = this.getOrders().map(o =>
       o.orderReference === refUpper
         ? {
             ...o,
             orderStatus: (v?.orderStatus || targetStatus) as Order['orderStatus'],
+            paymentStatus: (v?.paymentStatus || o.paymentStatus) as PaymentStatus,
             voidedAt: v?.voidedAt || new Date().toISOString(),
             voidedBy: v?.voidedBy,
             voidedByEmail: v?.voidedByEmail,
@@ -1799,23 +2075,53 @@ class StoreRepository {
       if (!token) {
         throw new Error('Individual Supabase Auth supervisor sign-in is required to verify POS payments.');
       }
-      const res = await fetch('/api/pos/void', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`
-        },
-        body: JSON.stringify({
-          action: 'verify_payment',
-          orderReference: refUpper,
-          paymentReference: payload.paymentReference?.trim() || undefined
-        })
-      });
-      const json = await res.json().catch(() => ({}));
-      if (!res.ok || !json?.success) {
-        throw new Error(json?.error || 'Failed to verify POS order payment.');
+      let shouldTryRpc = false;
+      try {
+        const res = await fetch('/api/pos/void', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`
+          },
+          body: JSON.stringify({
+            action: 'verify_payment',
+            orderReference: refUpper,
+            paymentReference: payload.paymentReference?.trim() || undefined
+          })
+        });
+        const parsed = await this.parseApiResponseSafe(res);
+        if (res.ok && parsed.data?.success) {
+          verifiedRow = parsed.data.order;
+        } else if (parsed.shouldFallbackToRpc) {
+          shouldTryRpc = true;
+        } else {
+          throw new Error(parsed.data?.error || 'Failed to verify POS order payment.');
+        }
+      } catch (err: any) {
+        if (err instanceof TypeError) {
+          shouldTryRpc = true;
+        } else {
+          throw err;
+        }
       }
-      verifiedRow = json.order;
+
+      if (!verifiedRow && shouldTryRpc) {
+        if (!supabase || !isSupabaseConfigured) {
+          throw new Error('Supabase client is not configured to verify POS payments.');
+        }
+        const { data: rpcData, error } = await supabase.rpc('verify_order_payment', {
+          p_order_reference: refUpper,
+          p_payment_reference: payload.paymentReference?.trim() || null,
+          p_staff_user_id: null,
+          p_staff_email: null
+        });
+        if (error) {
+          throw new Error(
+            this.formatPosRpcError(error, 'verify_order_payment', 'Failed to verify POS order payment.')
+          );
+        }
+        verifiedRow = Array.isArray(rpcData) ? rpcData[0] : rpcData;
+      }
     } else {
       const res = await this.persistViaAdminApi<{ order: any }>('verify_external_payment', {
         orderReference: refUpper,

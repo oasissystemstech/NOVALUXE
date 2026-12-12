@@ -1170,3 +1170,111 @@ test('Stage 2.1.1 Frontend Source Audit: AuthContext, storageUpload, and store c
   assert.match(storeSrc, /readIndividualStaffJwt/);
 });
 
+test('POS Checkout surfaces internal 42883 errors instead of masking them as undeployed, and POS SQL uses gen_random_uuid()', async () => {
+  const originalFetch = globalThis.fetch;
+  try {
+    const mock42883 = makeJwtAuthRouter(DEFAULT_STAFF, async (url: string) => {
+      if (url.endsWith('/rest/v1/rpc/create_pos_sale')) {
+        return new Response(
+          JSON.stringify({ code: '42883', message: 'function uuid_generate_v4() does not exist' }),
+          { status: 404, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response('{}', { status: 404 });
+    });
+    globalThis.fetch = mock42883;
+
+    const internalErrRes = await processPosCheckout(
+      createMockReq({
+        method: 'POST',
+        authToken: FAKE_CASHIER_JWT,
+        body: {
+          items: [{ productId: SAMPLE_PRODUCTS[0].id, quantity: 1 }],
+          currency: 'USD',
+          paymentMethod: 'Cash',
+          amountTendered: 25,
+          clientRequestId: 'pos-req-42883-test-1'
+        }
+      }),
+      TEST_ENV,
+      mock42883 as any
+    );
+    assert.equal(internalErrRes.status, 503);
+    assert.match(internalErrRes.body.error, /uuid_generate_v4/);
+    assert.doesNotMatch(internalErrRes.body.error, /not deployed in Supabase yet/i);
+
+    const mockPgrst202 = makeJwtAuthRouter(DEFAULT_STAFF, async (url: string) => {
+      if (url.endsWith('/rest/v1/rpc/create_pos_sale')) {
+        return new Response(
+          JSON.stringify({ code: 'PGRST202', message: 'Could not find the function public.create_pos_sale' }),
+          { status: 404, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response('{}', { status: 404 });
+    });
+    globalThis.fetch = mockPgrst202;
+
+    const missingFnRes = await processPosCheckout(
+      createMockReq({
+        method: 'POST',
+        authToken: FAKE_CASHIER_JWT,
+        body: {
+          items: [{ productId: SAMPLE_PRODUCTS[0].id, quantity: 1 }],
+          currency: 'USD',
+          paymentMethod: 'Cash',
+          amountTendered: 25,
+          clientRequestId: 'pos-req-pgrst202-test-1'
+        }
+      }),
+      TEST_ENV,
+      mockPgrst202 as any
+    );
+    assert.equal(missingFnRes.status, 503);
+    assert.match(missingFnRes.body.error, /not deployed in Supabase yet/i);
+    assert.match(missingFnRes.body.error, /20261212_pos_only_deployment\.sql/);
+
+    const posSql = fs.readFileSync(
+      path.resolve('supabase/migrations/20261212_pos_only_deployment.sql'),
+      'utf8'
+    );
+    assert.equal(posSql.includes('uuid_generate_v4()'), false);
+    assert.equal(posSql.includes('select value as elem'), false);
+    assert.match(posSql, /gen_random_uuid\(\)/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('POS SQL dual-auth hardening, storefront anon RLS helper grants, and Express API JSON routing', () => {
+  const posSql = fs.readFileSync(
+    path.resolve('supabase/migrations/20261212_pos_only_deployment.sql'),
+    'utf8'
+  );
+  // Storefront boolean RLS helpers remain executable by anon so public.products SELECT never fails with 42501
+  assert.match(posSql, /grant execute on function public\.is_novaluxe_admin\(\) to anon, authenticated, service_role;/);
+  assert.match(posSql, /grant execute on function public\.is_novaluxe_pos_staff\(\) to anon, authenticated, service_role;/);
+
+  // Order mutation guard trusts only service_role or internal SECURITY DEFINER POS RPC GUC
+  assert.match(posSql, /current_setting\('novaluxe\.trusted_order_rpc', true\) = '1'/);
+  assert.match(posSql, /perform set_config\('novaluxe\.trusted_order_rpc', '1', true\);/);
+
+  // Mutation RPCs remain revoked from public/anon and verify active admin_profiles role for authenticated callers
+  assert.match(posSql, /revoke all on function public\.create_pos_sale\([\s\S]*?\) from public, anon;/);
+  assert.match(posSql, /grant execute on function public\.create_pos_sale\([\s\S]*?\) to authenticated, service_role;/);
+  assert.match(posSql, /ap\.user_id = auth\.uid\(\)\s+and ap\.is_active = true\s+and ap\.role in \('super_admin', 'admin', 'manager', 'cashier'\)/);
+  assert.match(posSql, /ap\.user_id = auth\.uid\(\)\s+and ap\.is_active = true\s+and ap\.role = 'super_admin'/);
+
+  // Express server mounts /api first and returns JSON 404 for unknown /api/* routes instead of HTML
+  const serverSrc = fs.readFileSync(path.resolve('server.ts'), 'utf8');
+  assert.match(serverSrc, /app\.use\('\/api', createApiRouter\(\)\)/);
+  assert.match(serverSrc, /router\.all\('\/pos\/checkout'/);
+  assert.match(serverSrc, /res\.status\(404\)\.json\(\{ error: 'API endpoint not found\.' \}\)/);
+
+  // Store fallback passes null staff arguments so PostgreSQL derives staff identity from auth.uid()
+  const storeSrc = fs.readFileSync(path.resolve('src/lib/store.ts'), 'utf8');
+  assert.match(storeSrc, /supabase\.rpc\('create_pos_sale'/);
+  assert.match(storeSrc, /p_staff_user_id:\s*null/);
+});
+
+
+

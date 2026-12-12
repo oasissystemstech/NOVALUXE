@@ -252,7 +252,8 @@ export async function processPosCheckout(
     );
 
     if (rpcResp.ok) {
-      const receipt = await rpcResp.json().catch(() => null);
+      const rawReceipt = await rpcResp.json().catch(() => null);
+      const receipt = Array.isArray(rawReceipt) ? rawReceipt[0] : rawReceipt;
       if (!receipt?.id || !receipt?.orderReference) {
         return {
           status: 503,
@@ -273,12 +274,24 @@ export async function processPosCheckout(
     const errCode = String(errData?.code || '');
     const errMsg = String(errData?.message || errData?.error || '').trim();
 
-    if (errCode === 'PGRST202' || errCode === '42883') {
+    if (
+      errCode === 'PGRST202' ||
+      (errCode === '42883' && errMsg.toLowerCase().includes('create_pos_sale'))
+    ) {
       return {
         status: 503,
         body: {
           error:
             'POS checkout function (create_pos_sale) is not deployed in Supabase yet. Run migration 20261212_pos_only_deployment.sql in Supabase SQL Editor.'
+        }
+      };
+    }
+
+    if (errCode === '42883') {
+      return {
+        status: 503,
+        body: {
+          error: `POS checkout database function error: ${errMsg || 'undefined_function'}. Re-run migration 20261212_pos_only_deployment.sql in Supabase SQL Editor.`
         }
       };
     }
