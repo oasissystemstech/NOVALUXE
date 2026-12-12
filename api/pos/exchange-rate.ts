@@ -1,5 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'http';
 import {
+  buildSupabaseServiceHeaders,
   fetchWithTimeout,
   getSupabaseServerConfig,
   isAbortError,
@@ -46,15 +47,15 @@ export async function processPosExchangeRate(
   if (!sb.url || !sb.hasServiceRole || !sb.serviceRoleKey) {
     return {
       status: 503,
-      body: { error: 'Server database credentials (SUPABASE_SERVICE_ROLE_KEY) are not configured.' }
+      body: {
+        error:
+          sb.serviceRoleKeyError ||
+          'Server database credentials (SUPABASE_SERVICE_ROLE_KEY or SUPABASE_SECRET_KEY) are not configured.'
+      }
     };
   }
 
-  const headers = {
-    'Content-Type': 'application/json',
-    apikey: sb.serviceRoleKey,
-    Authorization: `Bearer ${sb.serviceRoleKey}`
-  };
+  const headers = buildSupabaseServiceHeaders(sb.serviceRoleKey);
 
   if (req.method === 'GET') {
     try {

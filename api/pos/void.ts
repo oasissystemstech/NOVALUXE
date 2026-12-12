@@ -1,5 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'http';
 import {
+  buildSupabaseServiceHeaders,
   fetchWithTimeout,
   getSupabaseServerConfig,
   isAbortError,
@@ -46,7 +47,8 @@ export async function processPosVoid(
       status: 503,
       body: {
         error:
-          'POS void/verification requires SUPABASE_SERVICE_ROLE_KEY to execute audited database transactions.'
+          sb.serviceRoleKeyError ||
+          'POS void/verification requires SUPABASE_SERVICE_ROLE_KEY (or SUPABASE_SECRET_KEY) to execute audited database transactions.'
       }
     };
   }
@@ -68,11 +70,7 @@ export async function processPosVoid(
     return { status: 400, body: { error: 'A valid orderReference is required.' } };
   }
 
-  const headers = {
-    'Content-Type': 'application/json',
-    apikey: sb.serviceRoleKey,
-    Authorization: `Bearer ${sb.serviceRoleKey}`
-  };
+  const headers = buildSupabaseServiceHeaders(sb.serviceRoleKey);
 
   try {
     if (action === 'verify_payment') {

@@ -25,20 +25,31 @@ interface ResolvedPlace {
   googleMapsURI?: string;
 }
 
+declare const __GOOGLE_MAPS_API_KEY__: string | undefined;
+
+function sanitizeMapsKey(val: unknown): string {
+  if (!val || typeof val !== 'string') return '';
+  return val.trim().replace(/^["']|["']$/g, '').trim();
+}
+
 const DEFAULT_FALLBACK_ZOOM = 16;
 
 interface StoreMapCanvasProps {
+  apiKey: string;
   businessName: string;
   locationText: string;
   googleMapsUrl: string;
+  providerError: boolean;
   onPlaceResolved: (place: ResolvedPlace | null) => void;
   onLookupError: (message: string | null) => void;
 }
 
 const StoreMapCanvas: React.FC<StoreMapCanvasProps> = ({
+  apiKey,
   businessName,
   locationText,
   googleMapsUrl,
+  providerError,
   onPlaceResolved,
   onLookupError
 }) => {
@@ -48,6 +59,7 @@ const StoreMapCanvas: React.FC<StoreMapCanvasProps> = ({
   const [resolvedPlace, setResolvedPlace] = useState<ResolvedPlace | null>(null);
   const [infoOpen, setInfoOpen] = useState(true);
   const [loading, setLoading] = useState(true);
+  const [useEmbedFallback, setUseEmbedFallback] = useState(false);
 
   const onPlaceResolvedRef = useRef(onPlaceResolved);
   const onLookupErrorRef = useRef(onLookupError);
@@ -59,6 +71,25 @@ const StoreMapCanvas: React.FC<StoreMapCanvasProps> = ({
 
   const requestKey = `${businessName.trim()}|${locationText.trim()}`;
 
+  // Guard against Maps JS SDK failing to load (e.g., RefererNotAllowedMapError or network block)
+  useEffect(() => {
+    if (providerError) {
+      setLoading(false);
+      setUseEmbedFallback(true);
+      return;
+    }
+    if (placesLibrary) return;
+
+    const timer = window.setTimeout(() => {
+      if (!placesLibrary) {
+        setLoading(false);
+        setUseEmbedFallback(true);
+      }
+    }, 7000);
+
+    return () => window.clearTimeout(timer);
+  }, [placesLibrary, providerError]);
+
   useEffect(() => {
     if (!placesLibrary) return;
     if (lastFetchedKeyRef.current === requestKey) {
@@ -68,6 +99,7 @@ const StoreMapCanvas: React.FC<StoreMapCanvasProps> = ({
 
     let cancelled = false;
     setLoading(true);
+    setUseEmbedFallback(false);
 
     const runLookup = async (): Promise<ResolvedPlace | null> => {
       const queries = [
@@ -116,6 +148,9 @@ const StoreMapCanvas: React.FC<StoreMapCanvasProps> = ({
         lastFetchedKeyRef.current = requestKey;
         setResolvedPlace(place);
         onPlaceResolvedRef.current(place);
+        if (!place) {
+          setUseEmbedFallback(true);
+        }
         onLookupErrorRef.current(null);
         setLoading(false);
       })
@@ -131,7 +166,8 @@ const StoreMapCanvas: React.FC<StoreMapCanvasProps> = ({
         ) {
           window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
         }
-        onLookupErrorRef.current('Unable to load interactive map right now. Use the button above to view our Google Business Profile directly.');
+        setUseEmbedFallback(true);
+        onLookupErrorRef.current(null);
         setLoading(false);
       });
 
@@ -147,12 +183,33 @@ const StoreMapCanvas: React.FC<StoreMapCanvasProps> = ({
     }
   }, [map, resolvedPlace]);
 
-  if (loading && !resolvedPlace) {
+  if (loading && !resolvedPlace && !useEmbedFallback) {
     return (
       <div className="w-full h-full flex flex-col items-center justify-center gap-2 bg-[#FAF8F4] dark:bg-[#171022] text-[#746B78] dark:text-[#C5B9D8]">
         <Loader2 className="w-6 h-6 animate-spin text-[#8B42C9] dark:text-[#F5D061]" />
         <p className="text-xs font-medium">Loading NOVALUXE store location on Google Maps...</p>
       </div>
+    );
+  }
+
+  if (!resolvedPlace && useEmbedFallback && apiKey) {
+    const embedParams = new URLSearchParams({
+      key: apiKey,
+      q: `${businessName}, ${locationText}`,
+      zoom: String(DEFAULT_FALLBACK_ZOOM),
+      language: 'en',
+      region: 'LR',
+      solution_id: 'gmp_mcp_codeassist_v1_aistudio'
+    });
+    return (
+      <iframe
+        title={`${businessName} on Google Maps`}
+        src={`https://www.google.com/maps/embed/v1/place?${embedParams.toString()}`}
+        className="w-full h-full border-0"
+        loading="lazy"
+        allowFullScreen
+        referrerPolicy="strict-origin-when-cross-origin"
+      />
     );
   }
 
@@ -238,9 +295,12 @@ export const StoreLocationMap: React.FC<StoreLocationMapProps> = ({
   locationText,
   googleMapsUrl
 }) => {
-  const apiKey = import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string | undefined;
+  const apiKey =
+    sanitizeMapsKey(import.meta.env.VITE_GOOGLE_MAPS_API_KEY) ||
+    sanitizeMapsKey(typeof __GOOGLE_MAPS_API_KEY__ !== 'undefined' ? __GOOGLE_MAPS_API_KEY__ : '');
   const [resolvedPlace, setResolvedPlace] = useState<ResolvedPlace | null>(null);
   const [lookupError, setLookupError] = useState<string | null>(null);
+  const [providerError, setProviderError] = useState(false);
 
   const directionsHref = googleMapsUrl || resolvedPlace?.googleMapsURI || '#';
 
@@ -283,11 +343,14 @@ export const StoreLocationMap: React.FC<StoreLocationMapProps> = ({
             libraries={['places', 'marker']}
             language="en"
             region="LR"
+            onError={() => setProviderError(true)}
           >
             <StoreMapCanvas
+              apiKey={apiKey}
               businessName={businessName}
               locationText={locationText}
               googleMapsUrl={directionsHref}
+              providerError={providerError}
               onPlaceResolved={setResolvedPlace}
               onLookupError={setLookupError}
             />

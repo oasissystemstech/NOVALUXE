@@ -1,5 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'http';
 import {
+  buildSupabaseServiceHeaders,
   fetchWithTimeout,
   getSupabaseServerConfig,
   isAbortError,
@@ -599,12 +600,10 @@ async function supabaseRest(
     `${sb.url}/rest/v1/${path}`,
     {
       ...init,
-      headers: {
-        'Content-Type': 'application/json',
-        apikey: key,
-        Authorization: `Bearer ${key}`,
-        ...(init.headers || {})
-      }
+      headers: buildSupabaseServiceHeaders(
+        key,
+        (init.headers as Record<string, string> | undefined) || {}
+      )
     },
     12_000
   );
@@ -649,7 +648,8 @@ export async function processAdminPersist(
       body: {
         errorCode: 'SUPABASE_SERVICE_ROLE_MISSING',
         error:
-          'Server database persistence requires SUPABASE_SERVICE_ROLE_KEY or an authenticated Supabase Auth user registered in public.admin_profiles.'
+          sb.serviceRoleKeyError ||
+          'Server database persistence requires SUPABASE_SERVICE_ROLE_KEY (or SUPABASE_SECRET_KEY) configured on the server.'
       }
     };
   }

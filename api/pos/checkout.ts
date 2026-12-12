@@ -1,5 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'http';
 import {
+  buildSupabaseServiceHeaders,
   fetchWithTimeout,
   getSupabaseServerConfig,
   isAbortError,
@@ -85,7 +86,8 @@ export async function processPosCheckout(
         status: 503,
         body: {
           error:
-            'POS checkout requires SUPABASE_SERVICE_ROLE_KEY to load verified POS transactions.'
+            sb.serviceRoleKeyError ||
+            'POS checkout requires SUPABASE_SERVICE_ROLE_KEY (or SUPABASE_SECRET_KEY) to load verified POS transactions.'
         }
       };
     }
@@ -95,16 +97,12 @@ export async function processPosCheckout(
         ? 'id,order_reference,sales_channel,customer_name,delivery_method,subtotal,total_amount,discount_amount,discount_reason,currency,exchange_rate_lrd,lrd_rounding_step,base_subtotal_usd,base_total_usd,payment_method,payment_status,payment_reference,amount_tendered,change_due,order_status,staff_user_id,staff_email,staff_name,voided_at,voided_by_email,void_reason,payment_verified_at,created_at,order_items(id,order_id,product_id,variant_id,product_name,sku_snapshot,barcode_snapshot,unit_price,quantity,subtotal,selected_variant)'
         : '*,order_items(*)';
 
+    const serviceHeaders = buildSupabaseServiceHeaders(sb.serviceRoleKey);
+
     try {
       let resp = await fetchImpl(
         `${sb.url}/rest/v1/orders?sales_channel=eq.pos&select=${posSelectCols}&order=created_at.desc&limit=30`,
-        {
-          headers: {
-            'Content-Type': 'application/json',
-            apikey: sb.serviceRoleKey,
-            Authorization: `Bearer ${sb.serviceRoleKey}`
-          }
-        },
+        { headers: serviceHeaders },
         10_000
       );
 
@@ -114,13 +112,7 @@ export async function processPosCheckout(
         if (err?.code === '42703' || String(err?.message || '').includes('sales_channel') || resp.status === 400) {
           resp = await fetchImpl(
             `${sb.url}/rest/v1/orders?select=id,order_reference,customer_name,delivery_method,subtotal,total_amount,currency,payment_method,payment_status,order_status,created_at,order_items(*)&order=created_at.desc&limit=30`,
-            {
-              headers: {
-                'Content-Type': 'application/json',
-                apikey: sb.serviceRoleKey,
-                Authorization: `Bearer ${sb.serviceRoleKey}`
-              }
-            },
+            { headers: serviceHeaders },
             10_000
           );
         }
@@ -159,7 +151,8 @@ export async function processPosCheckout(
       status: 503,
       body: {
         error:
-          'POS checkout requires SUPABASE_SERVICE_ROLE_KEY to execute verified inventory transactions.'
+          sb.serviceRoleKeyError ||
+          'POS checkout requires SUPABASE_SERVICE_ROLE_KEY (or SUPABASE_SECRET_KEY) to execute verified inventory transactions.'
       }
     };
   }
@@ -237,11 +230,7 @@ export async function processPosCheckout(
       `${sb.url}/rest/v1/rpc/create_pos_sale`,
       {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          apikey: sb.serviceRoleKey,
-          Authorization: `Bearer ${sb.serviceRoleKey}`
-        },
+        headers: buildSupabaseServiceHeaders(sb.serviceRoleKey),
         body: JSON.stringify({
           p_items: sanitizedItems,
           p_currency: currency,

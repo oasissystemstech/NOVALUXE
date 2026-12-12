@@ -7,11 +7,62 @@ export function cleanEnv(val: unknown, fallback: string): string {
   return cleaned || fallback;
 }
 
+function isPublishableOrAnonKey(key: string): boolean {
+  if (!key) return false;
+  if (key.startsWith('sb_publishable_')) return true;
+  const parts = key.split('.');
+  if (parts.length === 3) {
+    try {
+      const payloadJson = Buffer.from(
+        parts[1].replace(/-/g, '+').replace(/_/g, '/'),
+        'base64'
+      ).toString('utf8');
+      const payload = JSON.parse(payloadJson);
+      if (payload?.role === 'anon') return true;
+    } catch {
+      // Not a decodable JWT payload; leave validation to Supabase
+    }
+  }
+  return false;
+}
+
+export function buildSupabaseServiceHeaders(
+  serviceRoleKey: string,
+  extraHeaders?: Record<string, string>
+): Record<string, string> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    apikey: serviceRoleKey,
+    ...(extraHeaders || {})
+  };
+  // Modern Supabase secret keys (sb_secret_...) are NOT JWTs and must be sent via `apikey` only.
+  // Legacy service_role JWT keys require both `apikey` and `Authorization: Bearer`.
+  if (!serviceRoleKey.startsWith('sb_secret_')) {
+    headers.Authorization = `Bearer ${serviceRoleKey}`;
+  }
+  return headers;
+}
+
 export function getSupabaseServerConfig(envSource: Record<string, string | undefined> = process.env) {
   const rawUrl = cleanEnv(envSource.SUPABASE_URL || envSource.VITE_SUPABASE_URL, '');
   const url = rawUrl.replace(/\/rest\/v1\/?$/, '').replace(/\/+$/, '');
-  const serviceRoleKey = cleanEnv(envSource.SUPABASE_SERVICE_ROLE_KEY, '');
-  const anonKey = cleanEnv(envSource.SUPABASE_ANON_KEY || envSource.VITE_SUPABASE_ANON_KEY, '');
+  const rawServiceKey = cleanEnv(
+    envSource.SUPABASE_SERVICE_ROLE_KEY || envSource.SUPABASE_SECRET_KEY,
+    ''
+  );
+  const anonKey = cleanEnv(
+    envSource.SUPABASE_ANON_KEY ||
+      envSource.VITE_SUPABASE_ANON_KEY ||
+      envSource.SUPABASE_PUBLISHABLE_KEY ||
+      envSource.VITE_SUPABASE_PUBLISHABLE_KEY,
+    ''
+  );
+
+  const isWrongKeyType = isPublishableOrAnonKey(rawServiceKey);
+  const serviceRoleKey = isWrongKeyType ? '' : rawServiceKey;
+  const serviceRoleKeyError = isWrongKeyType
+    ? 'SUPABASE_SERVICE_ROLE_KEY is currently set to a public/publishable key (sb_publishable_... or anon key). Replace it in Settings -> Secrets (and your hosting environment) with your Supabase Secret key (sb_secret_...) or legacy service_role key.'
+    : null;
 
   return {
     url,
@@ -19,6 +70,7 @@ export function getSupabaseServerConfig(envSource: Record<string, string | undef
     serviceRoleKey,
     anonKey,
     hasServiceRole: Boolean(serviceRoleKey),
+    serviceRoleKeyError,
     isConfigured: Boolean(url && (serviceRoleKey || anonKey))
   };
 }
