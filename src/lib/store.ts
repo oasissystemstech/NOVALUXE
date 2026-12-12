@@ -528,13 +528,33 @@ class StoreRepository {
     }
   }
 
-  private async readIndividualStaffJwt(): Promise<string | null> {
+  private async readIndividualStaffJwt(forceRefresh = false): Promise<string | null> {
     if (supabase && isSupabaseConfigured) {
       try {
         const { data } = await supabase.auth.getSession();
-        if (data.session?.access_token) {
-          return data.session.access_token;
+        const session = data.session;
+        const nowSec = Math.floor(Date.now() / 1000);
+        const isExpiringSoon =
+          !session?.access_token ||
+          (typeof session.expires_at === 'number' && session.expires_at <= nowSec + 90);
+
+        if (forceRefresh || isExpiringSoon) {
+          const { data: refreshed, error } = await supabase.auth.refreshSession();
+          if (!error && refreshed.session?.access_token) {
+            return refreshed.session.access_token;
+          }
+          if (
+            !forceRefresh &&
+            session?.access_token &&
+            typeof session.expires_at === 'number' &&
+            session.expires_at > nowSec + 5
+          ) {
+            return session.access_token;
+          }
+          return null;
         }
+
+        return session.access_token;
       } catch {}
     }
     return null;
@@ -1520,18 +1540,63 @@ class StoreRepository {
       }
     }
 
-    const missingServiceKey =
+    const errText = typeof data?.error === 'string' ? data.error : '';
+    const isServerConfigMismatch =
       res.status === 503 &&
-      typeof data?.error === 'string' &&
-      data.error.includes('SUPABASE_SERVICE_ROLE_KEY');
+      (errText.includes('SUPABASE_SERVICE_ROLE_KEY') ||
+        errText.includes('SUPABASE_ANON_KEY') ||
+        errText.includes('Invalid API key') ||
+        errText.includes('Supabase server configuration is missing'));
 
     const shouldFallbackToRpc =
       isHtmlResponse ||
       res.status === 404 ||
       res.status === 405 ||
-      missingServiceKey;
+      isServerConfigMismatch;
 
     return { data, rawText, shouldFallbackToRpc, isHtmlResponse };
+  }
+
+  private async fetchWithFreshStaffJwt(
+    url: string,
+    init: { method: string; body?: string; contentTypeJson?: boolean },
+    initialToken: string
+  ): Promise<{
+    res: Response;
+    parsed: { data: any; rawText: string; shouldFallbackToRpc: boolean; isHtmlResponse: boolean };
+    refreshedLiveSession: boolean;
+  }> {
+    const buildHeaders = (jwt: string): Record<string, string> => {
+      const headers: Record<string, string> = { Authorization: `Bearer ${jwt}` };
+      if (init.contentTypeJson) {
+        headers['Content-Type'] = 'application/json';
+      }
+      return headers;
+    };
+
+    let res = await fetch(url, {
+      method: init.method,
+      headers: buildHeaders(initialToken),
+      body: init.body
+    });
+    let parsed = await this.parseApiResponseSafe(res);
+    let refreshedLiveSession = false;
+
+    // If the server rejected the JWT with 401, force-refresh the Supabase Auth session and retry once
+    if (res.status === 401 && !parsed.shouldFallbackToRpc) {
+      const freshToken = await this.readIndividualStaffJwt(true);
+      if (freshToken) {
+        refreshedLiveSession = true;
+        res = await fetch(url, {
+          method: init.method,
+          headers: buildHeaders(freshToken),
+          body: init.body
+        });
+        parsed = await this.parseApiResponseSafe(res);
+      }
+    }
+
+    return { res, parsed, refreshedLiveSession };
   }
 
   private formatPosRpcError(err: any, fnName: string, fallbackMsg: string): string {
@@ -1630,19 +1695,17 @@ class StoreRepository {
     let shouldTryRpc = false;
 
     try {
-      const res = await fetch('/api/pos/exchange-rate', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`
-        },
-        body: JSON.stringify(payload)
-      });
-      const parsed = await this.parseApiResponseSafe(res);
+      const { res, parsed, refreshedLiveSession } = await this.fetchWithFreshStaffJwt(
+        '/api/pos/exchange-rate',
+        { method: 'POST', body: JSON.stringify(payload), contentTypeJson: true },
+        token
+      );
       if (res.ok && parsed.data?.success) {
         saved = parsed.data;
-      } else if (parsed.shouldFallbackToRpc) {
+      } else if (parsed.shouldFallbackToRpc || (res.status === 401 && refreshedLiveSession)) {
         shouldTryRpc = true;
+      } else if (res.status === 401) {
+        throw new Error('Your staff session has expired. Please sign out and sign back in to continue.');
       } else {
         throw new Error(parsed.data?.error || 'Failed to update exchange rate.');
       }
@@ -1803,38 +1866,46 @@ class StoreRepository {
     let shouldTryRpc = false;
 
     try {
-      const res = await fetch('/api/pos/checkout', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`
-        },
-        body: JSON.stringify({
-          items: payload.items.map(i => ({
-            productId: i.productId,
-            variantId: i.variantId || undefined,
-            quantity: i.quantity
-          })),
-          currency: payload.currency,
-          paymentMethod: payload.paymentMethod,
-          amountTendered: payload.amountTendered,
-          discountAmount: payload.discountAmount,
-          discountReason: payload.discountReason || undefined,
-          paymentReference: payload.paymentReference || undefined,
-          customerName: payload.customerName || undefined,
-          customerPhone: payload.customerPhone || undefined,
-          customerNotes: payload.customerNotes || undefined,
-          clientRequestId: payload.clientRequestId
-        })
+      const requestBody = JSON.stringify({
+        items: payload.items.map(i => ({
+          productId: i.productId,
+          variantId: i.variantId || undefined,
+          quantity: i.quantity
+        })),
+        currency: payload.currency,
+        paymentMethod: payload.paymentMethod,
+        amountTendered: payload.amountTendered,
+        discountAmount: payload.discountAmount,
+        discountReason: payload.discountReason || undefined,
+        paymentReference: payload.paymentReference || undefined,
+        customerName: payload.customerName || undefined,
+        customerPhone: payload.customerPhone || undefined,
+        customerNotes: payload.customerNotes || undefined,
+        clientRequestId: payload.clientRequestId
       });
 
-      const { data, rawText, shouldFallbackToRpc } = await this.parseApiResponseSafe(res);
+      const { res, parsed, refreshedLiveSession } = await this.fetchWithFreshStaffJwt(
+        '/api/pos/checkout',
+        { method: 'POST', body: requestBody, contentTypeJson: true },
+        token
+      );
+      const { data, rawText, shouldFallbackToRpc } = parsed;
 
       if (res.ok && data?.success && data?.receipt) {
         rawReceipt = data.receipt;
         idempotentReplay = Boolean(data.idempotentReplay);
-      } else if (shouldFallbackToRpc || (res.ok && Array.isArray(data?.sales))) {
+      } else if (
+        shouldFallbackToRpc ||
+        (res.ok && Array.isArray(data?.sales)) ||
+        (res.status === 401 && refreshedLiveSession)
+      ) {
+        // Server either returned HTML/missing route/config mismatch, or still rejected a freshly refreshed
+        // Supabase Auth JWT (e.g. server SUPABASE_URL/ANON_KEY mismatch) -> execute verified direct RPC
         shouldTryRpc = true;
+      } else if (res.status === 401) {
+        throw new Error(
+          'Your staff session has expired. Please sign out and sign back in to complete sales.'
+        );
       } else {
         if (data?.error) {
           throw new Error(String(data.error));
@@ -1993,25 +2064,27 @@ class StoreRepository {
     let shouldTryRpc = false;
 
     try {
-      const res = await fetch('/api/pos/void', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`
+      const { res, parsed, refreshedLiveSession } = await this.fetchWithFreshStaffJwt(
+        '/api/pos/void',
+        {
+          method: 'POST',
+          contentTypeJson: true,
+          body: JSON.stringify({
+            action: payload.action,
+            orderReference: refUpper,
+            targetStatus,
+            reason: payload.reason.trim()
+          })
         },
-        body: JSON.stringify({
-          action: payload.action,
-          orderReference: refUpper,
-          targetStatus,
-          reason: payload.reason.trim()
-        })
-      });
+        token
+      );
 
-      const parsed = await this.parseApiResponseSafe(res);
       if (res.ok && parsed.data?.success) {
         v = parsed.data.voidedOrder;
-      } else if (parsed.shouldFallbackToRpc) {
+      } else if (parsed.shouldFallbackToRpc || (res.status === 401 && refreshedLiveSession)) {
         shouldTryRpc = true;
+      } else if (res.status === 401) {
+        throw new Error('Your staff session has expired. Please sign out and sign back in to continue.');
       } else {
         throw new Error(parsed.data?.error || 'Failed to void or refund POS receipt.');
       }
@@ -2077,23 +2150,25 @@ class StoreRepository {
       }
       let shouldTryRpc = false;
       try {
-        const res = await fetch('/api/pos/void', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`
+        const { res, parsed, refreshedLiveSession } = await this.fetchWithFreshStaffJwt(
+          '/api/pos/void',
+          {
+            method: 'POST',
+            contentTypeJson: true,
+            body: JSON.stringify({
+              action: 'verify_payment',
+              orderReference: refUpper,
+              paymentReference: payload.paymentReference?.trim() || undefined
+            })
           },
-          body: JSON.stringify({
-            action: 'verify_payment',
-            orderReference: refUpper,
-            paymentReference: payload.paymentReference?.trim() || undefined
-          })
-        });
-        const parsed = await this.parseApiResponseSafe(res);
+          token
+        );
         if (res.ok && parsed.data?.success) {
           verifiedRow = parsed.data.order;
-        } else if (parsed.shouldFallbackToRpc) {
+        } else if (parsed.shouldFallbackToRpc || (res.status === 401 && refreshedLiveSession)) {
           shouldTryRpc = true;
+        } else if (res.status === 401) {
+          throw new Error('Your staff session has expired. Please sign out and sign back in to continue.');
         } else {
           throw new Error(parsed.data?.error || 'Failed to verify POS order payment.');
         }

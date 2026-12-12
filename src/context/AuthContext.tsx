@@ -312,13 +312,27 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const getAuthToken = useCallback(async (): Promise<string | null> => {
-    // Strictly require individual Supabase Auth JWT
+    // Strictly require individual Supabase Auth JWT, refreshing automatically if near expiry
     if (isSupabaseConfigured && supabase) {
       try {
         const { data } = await supabase.auth.getSession();
-        if (data.session?.access_token) {
-          return data.session.access_token;
+        const session = data.session;
+        const nowSec = Math.floor(Date.now() / 1000);
+        const needsRefresh =
+          !session?.access_token ||
+          (typeof session.expires_at === 'number' && session.expires_at <= nowSec + 90);
+
+        if (needsRefresh) {
+          const { data: refreshed, error } = await supabase.auth.refreshSession();
+          if (!error && refreshed.session?.access_token) {
+            return refreshed.session.access_token;
+          }
+          if (session?.access_token && typeof session.expires_at === 'number' && session.expires_at > nowSec + 5) {
+            return session.access_token;
+          }
+          return null;
         }
+        return session.access_token;
       } catch {}
     }
 

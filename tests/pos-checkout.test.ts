@@ -1276,5 +1276,57 @@ test('POS SQL dual-auth hardening, storefront anon RLS helper grants, and Expres
   assert.match(storeSrc, /p_staff_user_id:\s*null/);
 });
 
+test('verifyAdminRequest retries alternate API key on Invalid API key and reports 503 configError when all server keys fail', async () => {
+  const originalFetch = globalThis.fetch;
+  try {
+    // 1. Stale anon key fails with Invalid API key, service role key succeeds
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const apiKeyHdr = String((init?.headers as any)?.apikey || '');
+      if (url.endsWith('/auth/v1/user')) {
+        if (apiKeyHdr === TEST_ENV.VITE_SUPABASE_ANON_KEY) {
+          return new Response(JSON.stringify({ message: 'Invalid API key' }), { status: 401 });
+        }
+        if (apiKeyHdr === TEST_ENV.SUPABASE_SERVICE_ROLE_KEY) {
+          return new Response(
+            JSON.stringify({ id: DEFAULT_STAFF[FAKE_CASHIER_JWT].id, email: DEFAULT_STAFF[FAKE_CASHIER_JWT].email }),
+            { status: 200 }
+          );
+        }
+      }
+      if (url.includes('/rest/v1/admin_profiles')) {
+        assert.equal(apiKeyHdr, TEST_ENV.SUPABASE_SERVICE_ROLE_KEY);
+        return new Response(
+          JSON.stringify([{ role: 'cashier', email: 'cashier1@novaluxe.com', full_name: 'Monrovia Cashier', is_active: true }]),
+          { status: 200 }
+        );
+      }
+      return new Response('{}', { status: 404 });
+    }) as typeof globalThis.fetch;
+
+    const recovered = await verifyAdminRequest(
+      createMockReq({ method: 'POST', authToken: FAKE_CASHIER_JWT }),
+      TEST_ENV
+    );
+    assert.equal(recovered.authorized, true);
+    assert.equal(recovered.role, 'cashier');
+
+    // 2. Both keys fail with Invalid API key -> configError: true (HTTP 503), not expired JWT
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ message: 'Invalid API key' }), { status: 401 })) as typeof globalThis.fetch;
+
+    const keyMisconfig = await verifyAdminRequest(
+      createMockReq({ method: 'POST', authToken: FAKE_CASHIER_JWT }),
+      TEST_ENV
+    );
+    assert.equal(keyMisconfig.authorized, false);
+    assert.equal(keyMisconfig.configError, true);
+    assert.match(String(keyMisconfig.reason), /Invalid API key/i);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+
 
 

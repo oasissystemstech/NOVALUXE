@@ -79,21 +79,70 @@ export async function verifyAdminRequest(
     };
   }
 
-  const apiKey = sbConfig.anonKey || sbConfig.apiKey || '';
-  try {
-    const userResp = await fetchWithTimeout(
-      `${sbConfig.url}/auth/v1/user`,
-      {
-        headers: {
-          Authorization: `Bearer ${token}`,
-          apikey: apiKey
-        }
-      },
-      8000
-    );
+  const candidateKeys = [sbConfig.anonKey, sbConfig.serviceRoleKey].filter(
+    (k, idx, arr): k is string => Boolean(k) && arr.indexOf(k) === idx
+  );
+  if (candidateKeys.length === 0 && sbConfig.apiKey) {
+    candidateKeys.push(sbConfig.apiKey);
+  }
 
-    if (!userResp.ok) {
-      return { authorized: false, reason: 'Invalid or expired Supabase Auth session token.' };
+  try {
+    let userResp: Response | null = null;
+    let workingApiKey = candidateKeys[0] || '';
+    let lastAuthErrMsg = '';
+    let allFailedWithInvalidApiKey = true;
+
+    for (const key of candidateKeys) {
+      const resp = await fetchWithTimeout(
+        `${sbConfig.url}/auth/v1/user`,
+        {
+          headers: {
+            Authorization: `Bearer ${token}`,
+            apikey: key
+          }
+        },
+        8000
+      );
+
+      if (resp.ok) {
+        userResp = resp;
+        workingApiKey = key;
+        allFailedWithInvalidApiKey = false;
+        break;
+      }
+
+      const errBody = await resp.json().catch(() => ({}));
+      const errMsg = String(
+        errBody?.msg || errBody?.message || errBody?.error_description || errBody?.error || ''
+      ).trim();
+      lastAuthErrMsg = errMsg;
+
+      const isApiKeyErr =
+        errMsg.toLowerCase().includes('invalid api key') ||
+        errMsg.toLowerCase().includes('no api key');
+      if (!isApiKeyErr) {
+        allFailedWithInvalidApiKey = false;
+        userResp = resp;
+        break;
+      }
+    }
+
+    if (!userResp || !userResp.ok) {
+      if (allFailedWithInvalidApiKey && lastAuthErrMsg) {
+        return {
+          authorized: false,
+          configError: true,
+          reason:
+            'Supabase server API key (SUPABASE_ANON_KEY / SUPABASE_SERVICE_ROLE_KEY) was rejected by Supabase Auth (Invalid API key). Verify the server environment keys match your Supabase project.'
+        };
+      }
+      const isExpired = lastAuthErrMsg.toLowerCase().includes('expired');
+      return {
+        authorized: false,
+        reason: isExpired
+          ? 'Invalid or expired Supabase Auth session token. Please refresh or sign in again.'
+          : 'Invalid or expired Supabase Auth session token.'
+      };
     }
 
     const user = await userResp.json();
@@ -106,7 +155,7 @@ export async function verifyAdminRequest(
       {
         headers: {
           Authorization: `Bearer ${token}`,
-          apikey: apiKey
+          apikey: workingApiKey
         }
       },
       8000
