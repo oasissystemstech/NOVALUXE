@@ -184,7 +184,7 @@ export async function processPosExchangeRate(
           status: 503,
           body: {
             error:
-              'Exchange rate function (set_active_exchange_rate) is not deployed. Run migration 20261120_pos_physical_checkout.sql.'
+              'Exchange rate function (set_active_exchange_rate) is not deployed. Run migration 20261212_pos_only_deployment.sql in Supabase SQL Editor.'
           }
         };
       }

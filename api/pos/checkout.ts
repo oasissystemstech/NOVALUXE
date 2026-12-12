@@ -278,7 +278,7 @@ export async function processPosCheckout(
         status: 503,
         body: {
           error:
-            'POS checkout function (create_pos_sale) is not deployed in Supabase yet. Run migration 20261120_pos_physical_checkout.sql.'
+            'POS checkout function (create_pos_sale) is not deployed in Supabase yet. Run migration 20261212_pos_only_deployment.sql in Supabase SQL Editor.'
         }
       };
     }

@@ -102,7 +102,7 @@ export async function processPosVoid(
             status: 503,
             body: {
               error:
-                'Payment verification function (verify_order_payment) is not deployed yet. Run migration 20261120_pos_physical_checkout.sql.'
+                'Payment verification function (verify_order_payment) is not deployed yet. Run migration 20261212_pos_only_deployment.sql in Supabase SQL Editor.'
             }
           };
         }
@@ -161,7 +161,7 @@ export async function processPosVoid(
           status: 503,
           body: {
             error:
-              'POS void function (void_pos_order) is not deployed yet. Run migration 20261120_pos_physical_checkout.sql.'
+              'POS void function (void_pos_order) is not deployed yet. Run migration 20261212_pos_only_deployment.sql in Supabase SQL Editor.'
           }
         };
       }
