@@ -25,7 +25,7 @@ interface ResolvedPlace {
   googleMapsURI?: string;
 }
 
-const DEFAULT_FALLBACK_ZOOM = 15;
+const DEFAULT_FALLBACK_ZOOM = 16;
 
 interface StoreMapCanvasProps {
   businessName: string;
@@ -71,6 +71,8 @@ const StoreMapCanvas: React.FC<StoreMapCanvasProps> = ({
 
     const runLookup = async (): Promise<ResolvedPlace | null> => {
       const queries = [
+        `${businessName}, Monrovia, Liberia`,
+        businessName,
         `${businessName}, ${locationText}`,
         locationText,
         'ELWA Roundabout, GSA Road, Monrovia, Liberia'
@@ -188,14 +190,14 @@ const StoreMapCanvas: React.FC<StoreMapCanvasProps> = ({
       <AdvancedMarker
         ref={markerRef}
         position={{ lat: resolvedPlace.lat, lng: resolvedPlace.lng }}
-        title={businessName}
+        title={resolvedPlace.displayName || businessName}
         onClick={() => setInfoOpen(true)}
       >
         <Pin
           background="#8B42C9"
           borderColor="#4C1D95"
           glyphColor="#F5D061"
-          scale={1.15}
+          scale={1.2}
         />
       </AdvancedMarker>
 
@@ -203,10 +205,15 @@ const StoreMapCanvas: React.FC<StoreMapCanvasProps> = ({
         <InfoWindow
           anchor={marker}
           maxWidth={260}
+          shouldFocus={false}
+          headerContent={
+            <span className="text-sm font-bold text-[#211B25] leading-snug">
+              {resolvedPlace.displayName || businessName}
+            </span>
+          }
           onCloseClick={() => setInfoOpen(false)}
         >
-          <div className="p-1 space-y-1.5 text-[#211B25]">
-            <p className="text-sm font-bold leading-snug">{businessName}</p>
+          <div className="space-y-1.5 text-[#211B25] pb-1">
             <p className="text-xs text-[#524858] leading-relaxed">
               {resolvedPlace.formattedAddress || locationText}
             </p>
@@ -214,7 +221,7 @@ const StoreMapCanvas: React.FC<StoreMapCanvasProps> = ({
               href={googleMapsUrl}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#8B42C9] hover:underline pt-1"
+              className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#8B42C9] hover:underline outline-none focus-visible:ring-2 focus-visible:ring-[#8B42C9] rounded"
             >
               <span>View on Google Maps</span>
               <ExternalLink className="w-3 h-3" />
