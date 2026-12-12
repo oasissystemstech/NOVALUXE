@@ -3,7 +3,6 @@ import {
   ArrowRight,
   Sparkles,
   ShoppingBag,
-  Instagram,
   Heart,
   Truck,
   ShieldCheck,
@@ -13,6 +12,7 @@ import {
 import { useSettings } from '../context/SettingsContext';
 import { ProductCard } from '../components/ProductCard';
 import { TikTokIcon } from '../components/TikTokIcon';
+import { FacebookIcon } from '../components/FacebookIcon';
 import { Product } from '../types';
 import { handleImageError, DEFAULT_HERO_IMAGE } from '../lib/imageUtils';
 interface HomePageProps {
@@ -42,8 +42,12 @@ export const HomePage: React.FC<HomePageProps> = ({
   const showBrandIntroSection = settings.showBrandIntroSection === true;
   const showCustomerFavouritesSection = settings.showCustomerFavouritesSection === true;
 
-  // Curated Instagram Showcase Items
-  const instagramPosts = [
+  const facebookUrl =
+    settings.facebookUrl || 'https://www.facebook.com/share/1FxYCCEbVe/?mibextid=wwXIfr';
+  const facebookHandle = settings.facebookHandle || '@Sennelbbm';
+
+  // Curated Facebook Showcase Items
+  const facebookPosts = [
     {
       id: 'ig-1',
       title: 'Luxury Perfume Notes & Scent Layering',
@@ -396,42 +400,42 @@ export const HomePage: React.FC<HomePageProps> = ({
         </div>
       </section>
 
-      {/* 8. INSTAGRAM SHOWCASE SECTION */}
+      {/* 8. FACEBOOK SHOWCASE SECTION */}
       <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
         <div className="flex flex-col sm:flex-row sm:items-end justify-between mb-8 gap-4">
           <div>
-            <div className="flex items-center gap-2 text-xs uppercase tracking-widest text-[#E1306C] font-semibold mb-1">
-              <Instagram className="w-4 h-4" />
-              <span>@sennel_bbm</span>
+            <div className="flex items-center gap-2 text-xs tracking-wider text-[#1877F2] dark:text-[#60A5FA] font-semibold mb-1">
+              <FacebookIcon className="w-4 h-4" />
+              <span>{facebookHandle}</span>
             </div>
             <h2 className="text-2xl sm:text-3xl font-serif font-bold text-[#211B25] dark:text-[#F3EFEA]">
               Follow the NOVALUXE Experience
             </h2>
             <p className="text-xs text-[#746B78] dark:text-[#9C8EB2] mt-1">
-              Discover our latest beauty essentials, product highlights, and updates on Instagram.
+              Discover our latest beauty essentials, product highlights, and store updates on Facebook.
             </p>
           </div>
 
           <a
-            href={settings.instagramUrl}
+            href={facebookUrl}
             target="_blank"
             rel="noopener noreferrer"
-            className="px-5 py-2.5 rounded-xl bg-[#F2EBDD] dark:bg-[#1E142F] hover:bg-[#EAE0CC] dark:hover:bg-[#2F1F47] text-[#211B25] dark:text-[#F3EFEA] border border-[#E4DDD0] dark:border-[#483363] text-xs font-semibold flex items-center gap-2 transition-all cursor-pointer self-start sm:self-auto"
+            className="px-5 py-2.5 rounded-xl bg-[#F2EBDD] dark:bg-[#1E142F] hover:bg-[#EAE0CC] dark:hover:bg-[#2F1F47] text-[#211B25] dark:text-[#F3EFEA] border border-[#E4DDD0] dark:border-[#483363] text-xs font-semibold flex items-center gap-2 transition-all cursor-pointer self-start sm:self-auto whitespace-nowrap shrink-0"
           >
-            <Instagram className="w-4 h-4 text-[#E1306C]" />
-            <span>Follow on Instagram</span>
+            <FacebookIcon className="w-4 h-4 text-[#1877F2] dark:text-[#60A5FA]" />
+            <span>Follow on Facebook</span>
             <ExternalLink className="w-3.5 h-3.5 text-[#746B78] dark:text-[#9C8EB2]" />
           </a>
         </div>
 
         <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-          {instagramPosts.map(post => (
+          {facebookPosts.map(post => (
             <a
               key={post.id}
-              href={settings.instagramUrl}
+              href={facebookUrl}
               target="_blank"
               rel="noopener noreferrer"
-              className="group relative rounded-2xl overflow-hidden aspect-square bg-[#F2EBDD] dark:bg-[#171022] border border-[#E4DDD0] dark:border-[#2B1D3E] block hover:border-[#8B42C9] dark:hover:border-[#A855F7] transition-all duration-300"
+              className="group relative rounded-2xl overflow-hidden aspect-square bg-[#F2EBDD] dark:bg-[#171022] border border-[#E4DDD0] dark:border-[#2B1D3E] block hover:border-[#1877F2] dark:hover:border-[#60A5FA] transition-all duration-300"
             >
               <img
                 src={post.image}
@@ -449,7 +453,7 @@ export const HomePage: React.FC<HomePageProps> = ({
                     {post.title}
                   </p>
                   <div className="mt-2 flex items-center gap-1.5 text-xs text-[#E2D4B7]">
-                    <Heart className="w-3.5 h-3.5 fill-[#E1306C] text-[#E1306C]" />
+                    <Heart className="w-3.5 h-3.5 fill-[#1877F2] text-[#1877F2]" />
                     <span>{post.likes}</span>
                   </div>
                 </div>

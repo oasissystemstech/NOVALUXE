@@ -217,6 +217,9 @@ export type SiteSettings = {
   productImageFit?: ProductImageFit;
   instagramUrl: string;
   tiktokUrl: string;
+  facebookUrl?: string;
+  facebookHandle?: string;
+  googleMapsUrl?: string;
   brandIntro: string;
   aboutStory: string;
   mission: string;

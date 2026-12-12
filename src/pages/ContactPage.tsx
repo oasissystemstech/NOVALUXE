@@ -12,6 +12,8 @@ import {
 } from 'lucide-react';
 import { useSettings } from '../context/SettingsContext';
 import { TikTokIcon } from '../components/TikTokIcon';
+import { FacebookIcon } from '../components/FacebookIcon';
+import { StoreLocationMap } from '../components/StoreLocationMap';
 import { store } from '../lib/store';
 
 export const ContactPage: React.FC = () => {
@@ -220,9 +222,18 @@ export const ContactPage: React.FC = () => {
             <div className="space-y-4 text-xs text-[#524858] dark:text-[#C5B9D8]">
               <div className="flex items-start gap-3">
                 <MapPin className="w-5 h-5 text-[#C99A35] dark:text-[#F5D061] shrink-0 mt-0.5" />
-                <div>
+                <div className="space-y-1">
                   <p className="font-semibold text-[#211B25] dark:text-[#F3EFEA]">Store Location</p>
                   <p>{settings.location}</p>
+                  <a
+                    href={settings.googleMapsUrl || 'https://share.google/wPXu0vz8h6bwH9sBW'}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-[#8B42C9] dark:text-[#F5D061] font-semibold hover:underline"
+                  >
+                    <span>View on Google Maps</span>
+                    <ExternalLink className="w-3 h-3" />
+                  </a>
                 </div>
               </div>
 
@@ -256,23 +267,32 @@ export const ContactPage: React.FC = () => {
               <p className="text-xs uppercase tracking-wider font-semibold text-[#746B78] dark:text-[#9C8EB2]">
                 Official Social Channels
               </p>
-              <div className="flex gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <a
+                  href={settings.facebookUrl || 'https://www.facebook.com/share/1FxYCCEbVe/?mibextid=wwXIfr'}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="py-2.5 px-3 rounded-xl bg-[#FAF8F4] dark:bg-[#1A1227] hover:bg-[#1877F2]/10 dark:hover:bg-[#251A38] text-[#211B25] dark:text-[#F3EFEA] border border-[#E4DDD0] dark:border-[#34244C] hover:border-[#1877F2]/40 text-xs font-medium flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
+                >
+                  <FacebookIcon className="w-4 h-4 text-[#1877F2] dark:text-[#60A5FA] shrink-0" />
+                  <span>Facebook</span>
+                </a>
                 <a
                   href={settings.instagramUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="flex-1 py-2.5 px-3 rounded-xl bg-[#FAF8F4] dark:bg-[#1A1227] hover:bg-[#F2EBDD] dark:hover:bg-[#251A38] text-[#211B25] dark:text-[#F3EFEA] border border-[#E4DDD0] dark:border-[#34244C] text-xs font-medium flex items-center justify-center gap-2 transition-colors"
+                  className="py-2.5 px-3 rounded-xl bg-[#FAF8F4] dark:bg-[#1A1227] hover:bg-[#F2EBDD] dark:hover:bg-[#251A38] text-[#211B25] dark:text-[#F3EFEA] border border-[#E4DDD0] dark:border-[#34244C] text-xs font-medium flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
                 >
-                  <Instagram className="w-4 h-4 text-[#E1306C]" />
+                  <Instagram className="w-4 h-4 text-[#E1306C] shrink-0" />
                   <span>Instagram</span>
                 </a>
                 <a
                   href={settings.tiktokUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="flex-1 py-2.5 px-3 rounded-xl bg-[#0F0B16] dark:bg-[#1A1227] hover:bg-[#1B1328] dark:hover:bg-[#251A38] text-[#F3EFEA] border border-[#2D213F] dark:border-[#34244C] hover:border-[#00F2EA]/40 text-xs font-medium flex items-center justify-center gap-2 transition-all group"
+                  className="py-2.5 px-3 rounded-xl bg-[#0F0B16] dark:bg-[#1A1227] hover:bg-[#1B1328] dark:hover:bg-[#251A38] text-[#F3EFEA] border border-[#2D213F] dark:border-[#34244C] hover:border-[#00F2EA]/40 text-xs font-medium flex items-center justify-center gap-2 transition-all group whitespace-nowrap"
                 >
-                  <TikTokIcon className="w-4 h-4 transition-transform group-hover:scale-110" />
+                  <TikTokIcon className="w-4 h-4 transition-transform group-hover:scale-110 shrink-0" />
                   <span>TikTok</span>
                 </a>
               </div>
@@ -280,6 +300,13 @@ export const ContactPage: React.FC = () => {
           </div>
         </div>
       </div>
+
+      {/* Store Location Google Map */}
+      <StoreLocationMap
+        businessName={settings.businessName}
+        locationText={settings.location}
+        googleMapsUrl={settings.googleMapsUrl || 'https://share.google/wPXu0vz8h6bwH9sBW'}
+      />
     </div>
   );
 };

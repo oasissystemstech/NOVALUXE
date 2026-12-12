@@ -64,6 +64,9 @@ export const INITIAL_SETTINGS: SiteSettings = {
   productImageFit: 'smart',
   instagramUrl: 'https://www.instagram.com/sennel_bbm/',
   tiktokUrl: 'https://www.tiktok.com/@sennel_bbm',
+  facebookUrl: 'https://www.facebook.com/share/1FxYCCEbVe/?mibextid=wwXIfr',
+  facebookHandle: '@Sennelbbm',
+  googleMapsUrl: 'https://share.google/wPXu0vz8h6bwH9sBW',
   brandIntro:
     'At NOVALUXE, beauty and everyday essentials come together in one convenient shopping experience. Explore a thoughtful selection of products designed to complement your beauty, personal care, and everyday lifestyle.',
   aboutStory:

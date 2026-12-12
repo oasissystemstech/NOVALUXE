@@ -1812,24 +1812,60 @@ $$;
                   </div>
                 </div>
 
-                <div className="space-y-1.5 pt-3 border-t border-[#E4DDD0] dark:border-[#241933]">
-                  <label className="text-xs font-semibold text-[#524858] dark:text-[#C5B9D8]">Instagram Profile URL</label>
-                  <input
-                    type="text"
-                    value={settingsForm.instagramUrl}
-                    onChange={e => setSettingsForm({ ...settingsForm, instagramUrl: e.target.value })}
-                    className={inputClass}
-                  />
-                </div>
+                <div className="space-y-3 pt-3 border-t border-[#E4DDD0] dark:border-[#241933]">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="space-y-1.5">
+                      <label className="text-xs font-semibold text-[#524858] dark:text-[#C5B9D8]">Facebook Page URL</label>
+                      <input
+                        type="text"
+                        value={settingsForm.facebookUrl || ''}
+                        onChange={e => setSettingsForm({ ...settingsForm, facebookUrl: e.target.value })}
+                        placeholder="https://www.facebook.com/..."
+                        className={inputClass}
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <label className="text-xs font-semibold text-[#524858] dark:text-[#C5B9D8]">Facebook Username / Handle</label>
+                      <input
+                        type="text"
+                        value={settingsForm.facebookHandle || ''}
+                        onChange={e => setSettingsForm({ ...settingsForm, facebookHandle: e.target.value })}
+                        placeholder="@Sennelbbm"
+                        className={inputClass}
+                      />
+                    </div>
+                  </div>
 
-                <div className="space-y-1.5">
-                  <label className="text-xs font-semibold text-[#524858] dark:text-[#C5B9D8]">TikTok Profile URL</label>
-                  <input
-                    type="text"
-                    value={settingsForm.tiktokUrl}
-                    onChange={e => setSettingsForm({ ...settingsForm, tiktokUrl: e.target.value })}
-                    className={inputClass}
-                  />
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-semibold text-[#524858] dark:text-[#C5B9D8]">Instagram Profile URL</label>
+                    <input
+                      type="text"
+                      value={settingsForm.instagramUrl}
+                      onChange={e => setSettingsForm({ ...settingsForm, instagramUrl: e.target.value })}
+                      className={inputClass}
+                    />
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-semibold text-[#524858] dark:text-[#C5B9D8]">TikTok Profile URL</label>
+                    <input
+                      type="text"
+                      value={settingsForm.tiktokUrl}
+                      onChange={e => setSettingsForm({ ...settingsForm, tiktokUrl: e.target.value })}
+                      className={inputClass}
+                    />
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-semibold text-[#524858] dark:text-[#C5B9D8]">Google Business &amp; Maps URL</label>
+                    <input
+                      type="text"
+                      value={settingsForm.googleMapsUrl || ''}
+                      onChange={e => setSettingsForm({ ...settingsForm, googleMapsUrl: e.target.value })}
+                      placeholder="https://share.google/..."
+                      className={inputClass}
+                    />
+                  </div>
                 </div>
 
                 {!isSuperAdmin && (

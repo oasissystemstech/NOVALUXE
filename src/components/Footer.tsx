@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { NovaluxeLogo } from './NovaluxeLogo';
 import { TikTokIcon } from './TikTokIcon';
+import { FacebookIcon } from './FacebookIcon';
 import { useSettings } from '../context/SettingsContext';
 
 interface FooterProps {
@@ -38,6 +39,15 @@ export const Footer: React.FC<FooterProps> = ({ onNavigate }) => {
 
             {/* Social Media Links */}
             <div className="pt-2 flex items-center gap-3">
+              <a
+                href={settings.facebookUrl || 'https://www.facebook.com/share/1FxYCCEbVe/?mibextid=wwXIfr'}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="w-9 h-9 rounded-full bg-white dark:bg-[#181024] hover:bg-[#1877F2]/15 dark:hover:bg-[#1877F2]/25 border border-[#DFD5C2] dark:border-[#3A2A54] flex items-center justify-center text-[#1877F2] dark:text-[#60A5FA] hover:text-[#1877F2] dark:hover:text-[#FFFFFF] transition-colors"
+                aria-label="Follow NOVALUXE on Facebook"
+              >
+                <FacebookIcon className="w-4 h-4" />
+              </a>
               <a
                 href={settings.instagramUrl}
                 target="_blank"
