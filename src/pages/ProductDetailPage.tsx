@@ -15,7 +15,7 @@ import { Product, ProductVariant } from '../types';
 import { useSettings } from '../context/SettingsContext';
 import { useCart } from '../context/CartContext';
 import { ProductCard } from '../components/ProductCard';
-import { handleImageError } from '../lib/imageUtils';
+import { ProductImage } from '../components/ProductImage';
 
 interface ProductDetailPageProps {
   product: Product;
@@ -98,14 +98,12 @@ export const ProductDetailPage: React.FC<ProductDetailPageProps> = ({
         {/* Left: Image Gallery */}
         <div className="lg:col-span-7 space-y-4">
           <div className="product-image-container rounded-3xl bg-[#F2EBDD] dark:bg-[#140D1F] border border-[#E4DDD0] dark:border-[#2B1D3E] relative shadow-xl">
-            <img
+            <ProductImage
               src={product.images[activeImageIdx] || product.images[0]}
               alt={product.name}
-              referrerPolicy="no-referrer"
-              onError={handleImageError}
             />
             {product.isNewArrival && (
-              <span className="absolute top-4 left-4 bg-[#C99A35] dark:bg-[#F5D061] text-[#0A0710] font-bold text-xs uppercase px-3 py-1 rounded-full shadow-md z-10">
+              <span className="absolute top-4 left-4 bg-[#C99A35] dark:bg-[#F5D061] text-[#0A0710] font-bold text-xs uppercase px-3 py-1 rounded-full shadow-md z-20">
                 New Arrival
               </span>
             )}
@@ -124,12 +122,10 @@ export const ProductDetailPage: React.FC<ProductDetailPageProps> = ({
                       : 'border-[#E4DDD0] dark:border-[#2B1D3E] opacity-70 hover:opacity-100'
                   }`}
                 >
-                  <div className="product-image-container !p-1 w-full h-full">
-                    <img
+                  <div className="product-image-container w-full h-full">
+                    <ProductImage
                       src={img}
                       alt={`${product.name} view ${idx + 1}`}
-                      referrerPolicy="no-referrer"
-                      onError={handleImageError}
                     />
                   </div>
                 </button>
@@ -145,7 +141,7 @@ export const ProductDetailPage: React.FC<ProductDetailPageProps> = ({
               {category?.name || 'Everyday Essentials'}
               {product.brand ? ` · ${product.brand}` : ''}
             </p>
-            <h1 className="text-2xl sm:text-3xl font-serif font-bold text-[#211B25] dark:text-[#F3EFEA] leading-tight">
+            <h1 className="font-product text-2xl sm:text-3xl font-bold tracking-tight text-[#1A1420] dark:text-[#FFFFFF] leading-tight">
               {product.name}
             </h1>
             <div className="flex flex-wrap items-center gap-3 text-xs text-[#746B78] dark:text-[#9C8EB2]">
@@ -171,7 +167,7 @@ export const ProductDetailPage: React.FC<ProductDetailPageProps> = ({
 
           {/* Price */}
           <div className="pt-2 pb-4 border-b border-[#E4DDD0] dark:border-[#261B36]">
-            <span className="text-3xl font-serif font-bold text-[#C99A35] dark:text-[#F5D061] tabular-nums">
+            <span className="font-product text-3xl font-extrabold tracking-tight text-[#8A5F0E] dark:text-[#F5D061] tabular-nums">
               {settings.currency}{currentPrice.toFixed(2)}
             </span>
           </div>

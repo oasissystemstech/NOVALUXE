@@ -12,7 +12,7 @@ import {
   Loader2
 } from 'lucide-react';
 import { supabase, isSupabaseConfigured } from '../lib/supabase';
-import { handleImageError } from '../lib/imageUtils';
+import { ProductImage } from './ProductImage';
 import { uploadMediaToSupabaseStorage } from '../lib/storageUpload';
 
 interface ProductImageUploaderProps {
@@ -227,13 +227,11 @@ export const ProductImageUploader: React.FC<ProductImageUploaderProps> = ({
       {hasImage ? (
         <div className="relative rounded-2xl border border-[#E4DDD0] dark:border-[#3B2D54] bg-[#FAF8F4] dark:bg-[#120D1B] p-4 flex flex-col sm:flex-row items-center gap-4 transition-all">
           <div className="relative group shrink-0 w-28 h-28 sm:w-32 sm:h-32 rounded-xl overflow-hidden bg-white dark:bg-[#1A1227] border border-[#E4DDD0] dark:border-[#2E1E4B]">
-            <div className="product-image-container !p-2 w-full h-full">
-              <img
+            <div className="product-image-container w-full h-full">
+              <ProductImage
                 src={imageUrl}
                 alt="Product Preview"
-                referrerPolicy="no-referrer"
-                className="transition-transform duration-300 group-hover:scale-105"
-                onError={handleImageError}
+                imgClassName="transition-transform duration-300 group-hover:scale-103"
               />
             </div>
             {isUploading && (

@@ -2,7 +2,7 @@ import React from 'react';
 import { Trash2, Plus, Minus, ArrowRight, ShoppingBag, ArrowLeft } from 'lucide-react';
 import { useCart } from '../context/CartContext';
 import { useSettings } from '../context/SettingsContext';
-import { handleImageError } from '../lib/imageUtils';
+import { ProductImage } from '../components/ProductImage';
 
 interface CartPageProps {
   onNavigateToShop: () => void;
@@ -78,12 +78,10 @@ export const CartPage: React.FC<CartPageProps> = ({
                 >
                   <div className="flex items-center gap-4 min-w-0">
                     <div className="w-20 h-20 sm:w-24 sm:h-24 rounded-xl bg-[#F2EBDD] dark:bg-[#1A1227] border border-[#E4DDD0] dark:border-[#34244C]/60 overflow-hidden shrink-0">
-                      <div className="product-image-container !p-2 w-full h-full">
-                        <img
+                      <div className="product-image-container w-full h-full">
+                        <ProductImage
                           src={item.product.images[0]}
                           alt={item.product.name}
-                          referrerPolicy="no-referrer"
-                          onError={handleImageError}
                         />
                       </div>
                     </div>

@@ -27,8 +27,20 @@ export const HomePage: React.FC<HomePageProps> = ({
   const { settings, categories, products } = useSettings();
 
   const featuredProducts = products.filter(p => p.isFeatured).slice(0, 4);
-  const newArrivals = products.filter(p => p.isNewArrival).slice(0, 4);
+  const featuredIds = new Set(featuredProducts.map(p => p.id));
+  const exploreShopLimit = Math.max(4, Math.min(48, Number(settings.exploreShopCount ?? 12)));
+  const availableProducts = products.filter(p => p.isAvailable && p.stockQuantity > 0);
+  const unavailableProducts = products.filter(p => !p.isAvailable || p.stockQuantity <= 0);
+  const orderedShopProducts = [
+    ...availableProducts.filter(p => !featuredIds.has(p.id)),
+    ...availableProducts.filter(p => featuredIds.has(p.id)),
+    ...unavailableProducts
+  ];
+  const exploreShopProducts = orderedShopProducts.slice(0, exploreShopLimit);
   const bestSellers = products.filter(p => p.isBestSeller).slice(0, 4);
+  const isHeroCentered = settings.heroTextAlignment === 'center';
+  const showBrandIntroSection = settings.showBrandIntroSection === true;
+  const showCustomerFavouritesSection = settings.showCustomerFavouritesSection === true;
 
   // Curated Instagram Showcase Items
   const instagramPosts = [
@@ -65,37 +77,55 @@ export const HomePage: React.FC<HomePageProps> = ({
   return (
     <div className="space-y-20 pb-20">
       {/* 1. HERO SECTION */}
-      <section className="relative min-h-[580px] lg:min-h-[640px] flex items-center bg-[#181024] dark:bg-[#0C0813] border-b border-[#E4DDD0] dark:border-[#231735] overflow-hidden">
-        {/* Background Image with Measured Luxury Scrim */}
+      <section className="relative min-h-[540px] lg:min-h-[620px] flex items-center bg-[#181024] dark:bg-[#0C0813] border-b border-[#E4DDD0] dark:border-[#231735] overflow-hidden">
+        {/* Background Image with Light Directional Scrim for High Image Visibility */}
         <div className="absolute inset-0">
           <img
             src={settings.heroImage}
             alt="NOVALUXE Beauty & Essentials"
-            className="w-full h-full object-cover object-center brightness-60"
+            className="w-full h-full object-cover object-right sm:object-[72%_center] lg:object-center brightness-95"
             referrerPolicy="no-referrer"
             onError={(e) => handleImageError(e, DEFAULT_HERO_IMAGE)}
           />
-          <div className="absolute inset-0 bg-gradient-to-r from-[#120B1D] via-[#120B1D]/85 to-transparent dark:from-[#0C0813] dark:via-[#0C0813]/85" />
-          <div className="absolute inset-0 bg-gradient-to-t from-[#120B1D] via-transparent to-black/30 dark:from-[#0C0813]" />
+          {isHeroCentered ? (
+            <div className="absolute inset-0 bg-[#120B1D]/55 dark:bg-[#0C0813]/60" />
+          ) : (
+            <div className="absolute inset-0 bg-gradient-to-r from-[#120B1D]/92 via-[#120B1D]/58 via-45% to-transparent dark:from-[#0C0813]/92 dark:via-[#0C0813]/56 dark:via-45% dark:to-transparent" />
+          )}
+          <div className="absolute inset-0 bg-gradient-to-t from-[#120B1D]/70 via-transparent to-black/15 dark:from-[#0C0813]/75" />
         </div>
 
-        {/* Hero Content */}
-        <div className="relative max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-20 lg:py-28">
-          <div className="max-w-2xl space-y-6">
-            <div className="inline-flex items-center gap-2 text-xs font-semibold tracking-widest uppercase text-[#F5D061] bg-[#1F142E]/80 backdrop-blur-md px-3.5 py-1.5 rounded-full border border-[#4C346E]/60 shadow-lg">
+        {/* Hero Content — Left-Aligned by Default so Hero Image Shines on the Right */}
+        <div className="relative w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-16 lg:py-24">
+          <div
+            className={
+              isHeroCentered
+                ? 'max-w-2xl mx-auto space-y-6 text-center'
+                : 'max-w-md sm:max-w-lg lg:max-w-[520px] space-y-5 text-left'
+            }
+          >
+            <div
+              className={`inline-flex items-center gap-2 text-xs font-semibold tracking-widest uppercase text-[#F5D061] bg-[#1F142E]/85 backdrop-blur-md px-3.5 py-1.5 rounded-full border border-[#4C346E]/60 shadow-lg ${
+                isHeroCentered ? 'mx-auto' : ''
+              }`}
+            >
               <Sparkles className="w-3.5 h-3.5 text-[#F5D061]" />
               <span>Cosmetics • Beauty • Everyday Essentials</span>
             </div>
 
-            <h1 className="text-3xl sm:text-5xl lg:text-6xl font-serif font-bold text-[#F3EFEA] tracking-tight leading-[1.1] text-balance">
+            <h1 className="text-3xl sm:text-5xl lg:text-[3.4rem] font-serif font-bold text-[#F3EFEA] tracking-tight leading-[1.08] text-balance drop-shadow-xs">
               {settings.heroHeadline}
             </h1>
 
-            <p className="text-base sm:text-lg text-[#C5B9D8] leading-relaxed max-w-xl font-normal">
+            <p
+              className={`text-sm sm:text-base text-[#E2D8F0] leading-relaxed font-normal ${
+                isHeroCentered ? 'max-w-xl mx-auto' : 'max-w-md'
+              }`}
+            >
               {settings.heroSubtitle}
             </p>
 
-            <div className="pt-2 flex flex-wrap items-center gap-4">
+            <div className={`pt-2 flex flex-wrap items-center gap-3.5 ${isHeroCentered ? 'justify-center' : 'justify-start'}`}>
               <button
                 onClick={() => onNavigate('/shop')}
                 className="px-7 py-3.5 rounded-xl bg-gradient-to-r from-[#8B42C9] via-[#A855F7] to-[#C99A35] dark:from-[#A855F7] dark:via-[#C084FC] dark:to-[#D97706] hover:opacity-95 text-white dark:text-[#0A0710] font-semibold text-sm tracking-wide flex items-center gap-2 shadow-xl hover:shadow-2xl hover:scale-[1.02] transition-all cursor-pointer"
@@ -112,7 +142,7 @@ export const HomePage: React.FC<HomePageProps> = ({
             </div>
 
             {/* Quick Regional Trust Marker */}
-            <div className="pt-4 flex flex-wrap items-center gap-6 text-xs text-[#C5B9D8]">
+            <div className={`pt-3 flex flex-wrap items-center gap-5 text-xs text-[#D8CCE8] ${isHeroCentered ? 'justify-center' : 'justify-start'}`}>
               <div className="flex items-center gap-2">
                 <CheckCircle className="w-4 h-4 text-[#F5D061]" />
                 <span>Monrovia Store Pickup Available</span>
@@ -209,51 +239,53 @@ export const HomePage: React.FC<HomePageProps> = ({
         </div>
       </section>
 
-      {/* 4. EDITORIAL BRAND INTRODUCTION SECTION */}
-      <section className="bg-[#F2EBDD] dark:bg-gradient-to-b dark:from-[#110B1C] dark:to-[#0D0916] border-y border-[#E4DDD0] dark:border-[#281C3B] py-16">
-        <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 text-center space-y-6">
-          <div className="w-12 h-0.5 bg-gradient-to-r from-[#8B42C9] to-[#C99A35] dark:from-[#A855F7] dark:to-[#EAB308] mx-auto rounded-full" />
-          <h2 className="text-2xl sm:text-4xl font-serif font-bold text-[#211B25] dark:text-[#F3EFEA] tracking-tight leading-snug">
-            Thoughtfully Curated for Your Everyday Beauty & Lifestyle
-          </h2>
-          <p className="text-base text-[#746B78] dark:text-[#C5B9D8] leading-relaxed max-w-2xl mx-auto">
-            {settings.brandIntro}
-          </p>
-          <div className="pt-2">
-            <button
-              onClick={() => onNavigate('/about')}
-              className="inline-flex items-center gap-2 px-6 py-3 rounded-xl border border-[#D4CBB8] dark:border-[#4C3668] bg-white dark:bg-transparent text-[#211B25] dark:text-[#E2D4B7] hover:text-[#8B42C9] dark:hover:text-[#FFFFFF] hover:bg-[#FAF8F4] dark:hover:bg-[#1E142F] text-xs font-semibold uppercase tracking-wider transition-all cursor-pointer"
-            >
-              <span>Discover Our Story & Values</span>
-              <ArrowRight className="w-3.5 h-3.5" />
-            </button>
+      {/* 4. OPTIONAL EDITORIAL BRAND INTRODUCTION SECTION (Hidden by default, toggleable in Admin) */}
+      {showBrandIntroSection && (
+        <section className="bg-[#F2EBDD] dark:bg-gradient-to-b dark:from-[#110B1C] dark:to-[#0D0916] border-y border-[#E4DDD0] dark:border-[#281C3B] py-16">
+          <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 text-center space-y-6">
+            <div className="w-12 h-0.5 bg-gradient-to-r from-[#8B42C9] to-[#C99A35] dark:from-[#A855F7] dark:to-[#EAB308] mx-auto rounded-full" />
+            <h2 className="text-2xl sm:text-4xl font-serif font-bold text-[#211B25] dark:text-[#F3EFEA] tracking-tight leading-snug">
+              Thoughtfully Curated for Your Everyday Beauty & Lifestyle
+            </h2>
+            <p className="text-base text-[#746B78] dark:text-[#C5B9D8] leading-relaxed max-w-2xl mx-auto">
+              {settings.brandIntro}
+            </p>
+            <div className="pt-2">
+              <button
+                onClick={() => onNavigate('/about')}
+                className="inline-flex items-center gap-2 px-6 py-3 rounded-xl border border-[#D4CBB8] dark:border-[#4C3668] bg-white dark:bg-transparent text-[#211B25] dark:text-[#E2D4B7] hover:text-[#8B42C9] dark:hover:text-[#FFFFFF] hover:bg-[#FAF8F4] dark:hover:bg-[#1E142F] text-xs font-semibold uppercase tracking-wider transition-all cursor-pointer"
+              >
+                <span>Discover Our Story & Values</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
           </div>
-        </div>
-      </section>
+        </section>
+      )}
 
-      {/* 5. NEW ARRIVALS */}
-      {newArrivals.length > 0 && (
+      {/* 5. EXPLORE OUR SHOP (Expanded Product Showcase) */}
+      {exploreShopProducts.length > 0 && (
         <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-          <div className="flex items-center justify-between mb-8">
+          <div className="flex flex-col sm:flex-row sm:items-end justify-between mb-8 gap-4">
             <div>
               <p className="text-xs uppercase tracking-widest text-[#C99A35] dark:text-[#F5D061] font-semibold mb-1">
-                Just Arrived in Monrovia
+                {settings.exploreShopEyebrow || 'Shop the Collection'}
               </p>
               <h2 className="text-2xl sm:text-3xl font-serif font-bold text-[#211B25] dark:text-[#F3EFEA]">
-                New Arrivals
+                {settings.exploreShopTitle || 'Explore our Shop'}
               </h2>
             </div>
             <button
               onClick={() => onNavigate('/shop')}
-              className="text-xs font-semibold text-[#8B42C9] dark:text-[#A855F7] hover:underline flex items-center gap-1 cursor-pointer"
+              className="text-xs font-semibold text-[#8B42C9] dark:text-[#A855F7] hover:underline flex items-center gap-1 group cursor-pointer self-start sm:self-auto"
             >
-              <span>View All</span>
-              <ArrowRight className="w-3.5 h-3.5" />
+              <span>Browse Full Shop</span>
+              <ArrowRight className="w-3.5 h-3.5 group-hover:translate-x-1 transition-transform" />
             </button>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
-            {newArrivals.map(product => (
+            {exploreShopProducts.map(product => (
               <ProductCard
                 key={product.id}
                 product={product}
@@ -261,11 +293,22 @@ export const HomePage: React.FC<HomePageProps> = ({
               />
             ))}
           </div>
+
+          <div className="mt-10 text-center">
+            <button
+              onClick={() => onNavigate('/shop')}
+              className="inline-flex items-center gap-2 px-7 py-3.5 rounded-xl bg-gradient-to-r from-[#8B42C9] to-[#C99A35] dark:from-[#A855F7] dark:to-[#CA8A04] hover:opacity-95 text-white dark:text-[#0A0710] font-semibold text-sm tracking-wide shadow-md hover:shadow-lg transition-all cursor-pointer"
+            >
+              <ShoppingBag className="w-4 h-4" />
+              <span>View All Products in Shop</span>
+              <ArrowRight className="w-4 h-4" />
+            </button>
+          </div>
         </section>
       )}
 
-      {/* 6. CUSTOMER FAVOURITES / BEST SELLERS */}
-      {bestSellers.length > 0 && (
+      {/* 6. OPTIONAL CUSTOMER FAVOURITES SECTION (Hidden by default, toggleable in Admin) */}
+      {showCustomerFavouritesSection && bestSellers.length > 0 && (
         <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
           <div className="flex items-center justify-between mb-8">
             <div>

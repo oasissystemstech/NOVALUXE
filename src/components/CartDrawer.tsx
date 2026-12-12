@@ -2,7 +2,7 @@ import React from 'react';
 import { X, Trash2, Plus, Minus, ShoppingBag, ArrowRight } from 'lucide-react';
 import { useCart } from '../context/CartContext';
 import { useSettings } from '../context/SettingsContext';
-import { handleImageError } from '../lib/imageUtils';
+import { ProductImage } from './ProductImage';
 
 interface CartDrawerProps {
   onNavigateToCart: () => void;
@@ -70,12 +70,10 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                 return (
                   <div key={`${item.product.id}-${item.selectedVariant?.id || 'base'}-${idx}`} className="py-4 flex gap-4">
                     <div className="w-20 h-20 rounded-lg bg-[#F2EBDD] dark:bg-[#1C1428] border border-[#E2D9C8] dark:border-[#3B2D54]/50 overflow-hidden shrink-0">
-                      <div className="product-image-container !p-1.5 w-full h-full">
-                        <img
+                      <div className="product-image-container w-full h-full">
+                        <ProductImage
                           src={item.product.images[0]}
                           alt={item.product.name}
-                          referrerPolicy="no-referrer"
-                          onError={handleImageError}
                         />
                       </div>
                     </div>

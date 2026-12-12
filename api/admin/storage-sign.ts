@@ -6,7 +6,7 @@ import {
   readJsonBody
 } from '../_lib/canonicalCatalog.js';
 import { applyCors } from '../_lib/cors.js';
-import { verifyAdminRequest } from '../_lib/adminAuth.js';
+import { CATALOG_ADMIN_ROLES, verifyAdminRequest } from '../_lib/adminAuth.js';
 
 interface VercelRequest extends IncomingMessage {
   body?: any;
@@ -184,7 +184,7 @@ export async function processSignedStorageRequest(
   envSource: Record<string, string | undefined> = process.env
 ): Promise<{ status: number; body: Record<string, any> }> {
   const admin = await verifyAdminRequest(req, envSource);
-  if (!admin.authorized || (admin.role !== 'admin' && admin.role !== 'super_admin')) {
+  if (!admin.authorized || !admin.role || !CATALOG_ADMIN_ROLES.has(admin.role)) {
     return {
       status: admin.configError ? 503 : admin.authorized ? 403 : 401,
       body: { error: admin.reason || 'Unauthorized administrative upload request.' }

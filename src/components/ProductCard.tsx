@@ -3,7 +3,7 @@ import { ShoppingBag, Eye } from 'lucide-react';
 import { Product } from '../types';
 import { useSettings } from '../context/SettingsContext';
 import { useCart } from '../context/CartContext';
-import { handleImageError, DEFAULT_PRODUCT_IMAGE } from '../lib/imageUtils';
+import { ProductImage } from './ProductImage';
 
 interface ProductCardProps {
   product: Product;
@@ -38,16 +38,14 @@ export const ProductCard: React.FC<ProductCardProps> = ({
     >
       {/* Product Image Slot */}
       <div className="product-image-container relative bg-[#F2EBDD] dark:bg-[#1A1226]">
-        <img
-          src={product.images[0] || DEFAULT_PRODUCT_IMAGE}
+        <ProductImage
+          src={product.images[0]}
           alt={product.name}
-          referrerPolicy="no-referrer"
-          onError={handleImageError}
-          className="transition-transform duration-500 group-hover:scale-105"
+          imgClassName="transition-transform duration-500 group-hover:scale-103"
         />
 
         {/* Hover Quick Action Buttons */}
-        <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity duration-200 flex items-center justify-center gap-2 p-4">
+        <div className="absolute inset-0 z-20 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity duration-200 flex items-center justify-center gap-2 p-4">
           <button
             onClick={e => {
               e.stopPropagation();
@@ -72,46 +70,46 @@ export const ProductCard: React.FC<ProductCardProps> = ({
       </div>
 
       {/* Card Content & Metadata */}
-      <div className="p-4 flex-1 flex flex-col justify-between">
+      <div className="p-4 flex-1 flex flex-col justify-between font-product">
         <div>
           {/* Unboxed Metadata Line */}
-          <div className="flex items-center gap-2 text-xs text-[#746B78] dark:text-[#9C8EB2] tracking-wider uppercase font-medium mb-1.5">
+          <div className="flex items-center gap-2 text-[11px] text-[#5F5566] dark:text-[#C5B9D8] tracking-wider uppercase font-semibold mb-1.5">
             <span>{category?.name || 'Essentials'}</span>
             {product.isNewArrival && (
               <>
-                <span aria-hidden="true" className="text-[#DFD5C2] dark:text-[#3B2D54]">·</span>
-                <span className="text-[#9A6F18] dark:text-[#F5D061] normal-case tracking-normal">New Arrival</span>
+                <span aria-hidden="true" className="text-[#D4C8B4] dark:text-[#4A3868]">·</span>
+                <span className="text-[#8F6310] dark:text-[#F5D061] normal-case tracking-normal font-semibold">New Arrival</span>
               </>
             )}
             {product.isBestSeller && (
               <>
-                <span aria-hidden="true" className="text-[#DFD5C2] dark:text-[#3B2D54]">·</span>
-                <span className="text-[#8B42C9] dark:text-[#C084FC] normal-case tracking-normal">Favourite</span>
+                <span aria-hidden="true" className="text-[#D4C8B4] dark:text-[#4A3868]">·</span>
+                <span className="text-[#7D36BA] dark:text-[#C084FC] normal-case tracking-normal font-semibold">Favourite</span>
               </>
             )}
           </div>
 
           {/* Product Title */}
-          <h3 className="text-base font-medium text-[#211B25] dark:text-[#F3EFEA] group-hover:text-[#8B42C9] dark:group-hover:text-[#F5D061] transition-colors line-clamp-1">
+          <h3 className="font-product text-[15px] sm:text-base font-bold leading-snug tracking-[-0.01em] text-[#1A1420] dark:text-[#FFFFFF] group-hover:text-[#8B42C9] dark:group-hover:text-[#F5D061] transition-colors line-clamp-2">
             {product.name}
           </h3>
 
           {/* Availability Status */}
-          <div className="mt-1 flex items-center gap-1.5 text-xs">
+          <div className="mt-1.5 flex items-center gap-1.5 text-xs">
             {isOutOfStock ? (
-              <span className="text-red-600 dark:text-red-400 font-medium">Out of stock</span>
+              <span className="text-red-600 dark:text-red-400 font-semibold">Out of stock</span>
             ) : isLimited ? (
-              <span className="text-amber-600 dark:text-amber-400 font-medium">Limited availability</span>
+              <span className="text-amber-700 dark:text-amber-400 font-semibold">Limited availability</span>
             ) : (
-              <span className="text-[#746B78] dark:text-[#A79DB8]">In stock</span>
+              <span className="text-[#5F5566] dark:text-[#BFB3D1] font-medium">In stock</span>
             )}
           </div>
         </div>
 
         {/* Price & Primary CTA */}
-        <div className="mt-4 pt-3 border-t border-[#EDE6D8] dark:border-[#221633] flex items-center justify-between">
+        <div className="mt-4 pt-3 border-t border-[#EDE6D8] dark:border-[#221633] flex items-center justify-between gap-2">
           <div>
-            <span className="text-lg font-serif font-semibold text-[#9A6F18] dark:text-[#F5D061] tabular-nums">
+            <span className="font-product text-lg font-extrabold tracking-tight text-[#8A5F0E] dark:text-[#F5D061] tabular-nums">
               {settings.currency}{product.price.toFixed(2)}
             </span>
           </div>
@@ -119,10 +117,10 @@ export const ProductCard: React.FC<ProductCardProps> = ({
           <button
             disabled={isOutOfStock}
             onClick={handleQuickAdd}
-            className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+            className={`font-product px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
               isOutOfStock
                 ? 'bg-[#F2EBDD] text-[#A298A8] dark:bg-[#1C1428] dark:text-[#6E6381] cursor-not-allowed'
-                : 'bg-[#F2EBDD] text-[#211B25] hover:bg-[#8B42C9] hover:text-white dark:bg-[#221637] dark:text-[#E2D4B7] dark:hover:bg-[#322050] dark:hover:text-[#FFFFFF]'
+                : 'bg-[#F2EBDD] text-[#1A1420] hover:bg-[#8B42C9] hover:text-white dark:bg-[#221637] dark:text-[#F3EFEA] dark:hover:bg-[#322050] dark:hover:text-[#FFFFFF]'
             }`}
           >
             {isOutOfStock ? 'Sold out' : 'Add to bag'}

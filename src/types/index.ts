@@ -5,6 +5,8 @@ export type ProductVariant = {
   variantValue: string; // e.g., '50ml', 'Velvet Plum', 'Vanilla Amber'
   priceAdjustment: number;
   stockQuantity: number;
+  sku?: string;
+  barcode?: string;
 };
 
 export type Product = {
@@ -16,6 +18,7 @@ export type Product = {
   currency: string;
   categoryId: string;
   sku: string;
+  barcode?: string;
   stockQuantity: number;
   isAvailable: boolean;
   isFeatured: boolean;
@@ -57,8 +60,11 @@ export type OrderItem = {
   id: string;
   orderId: string;
   productId: string;
+  variantId?: string;
   productName: string;
   selectedVariant?: string;
+  skuSnapshot?: string;
+  barcodeSnapshot?: string;
   quantity: number;
   unitPrice: number;
   subtotal: number;
@@ -72,9 +78,17 @@ export type OrderStatus =
   | 'Ready for Pickup'
   | 'Out for Delivery'
   | 'Completed'
-  | 'Cancelled';
+  | 'Cancelled'
+  | 'Voided'
+  | 'Refunded';
 
 export type PaymentStatus = 'Unpaid' | 'Pending Verification' | 'Paid';
+
+export type SalesChannel = 'online' | 'pos';
+
+export type PosCurrency = 'USD' | 'LRD';
+
+export type PosPaymentMethod = 'Cash' | 'Mobile Money' | 'Card / POS Terminal' | 'Bank Transfer';
 
 export type Order = {
   id: string;
@@ -85,13 +99,39 @@ export type Order = {
   customerEmail?: string;
   deliveryLocation: string; // Area in Monrovia
   deliveryAddress: string;
-  deliveryMethod: 'Delivery' | 'Pickup';
+  deliveryMethod: 'Delivery' | 'Pickup' | 'In-Store';
   deliveryFee: number;
   subtotal: number;
   totalAmount: number;
   currency: string;
   orderStatus: OrderStatus;
   paymentStatus: PaymentStatus;
+  salesChannel?: SalesChannel;
+  staffUserId?: string;
+  staffEmail?: string;
+  staffName?: string;
+  paymentMethod?: PosPaymentMethod | 'Online Checkout';
+  paymentReference?: string;
+  discountAmount?: number;
+  discountReason?: string;
+  exchangeRateLrd?: number | null;
+  lrdRoundingStep?: number;
+  baseSubtotalUsd?: number;
+  baseDiscountUsd?: number;
+  baseTotalUsd?: number;
+  amountTendered?: number;
+  changeDue?: number;
+  cancelledAt?: string;
+  cancelledBy?: string;
+  cancelledByEmail?: string;
+  cancelReason?: string;
+  voidedAt?: string;
+  voidedBy?: string;
+  voidedByEmail?: string;
+  voidReason?: string;
+  stockRestoredAt?: string;
+  paymentVerifiedAt?: string;
+  paymentVerifiedByEmail?: string;
   customerNotes?: string;
   items: OrderItem[];
   createdAt: string;
@@ -145,6 +185,10 @@ export type BulkUploadHistoryEntry = {
   notes?: string;
 };
 
+export type ProductDisplayFont = 'jakarta' | 'dm-sans' | 'manrope' | 'outfit';
+export type ProductImageFit = 'smart' | 'contain' | 'cover';
+export type HeroTextAlignment = 'left' | 'center';
+
 export type SiteSettings = {
   businessName: string;
   businessCategory: string;
@@ -156,11 +200,21 @@ export type SiteSettings = {
   currency: string;
   deliveryFee: number;
   pickupEnabled: boolean;
+  usdToLrdRate?: number | null;
+  lrdRoundingStep?: number;
   announcementText: string;
   announcementEnabled: boolean;
   heroHeadline: string;
   heroSubtitle: string;
   heroImage: string;
+  heroTextAlignment?: HeroTextAlignment;
+  exploreShopEyebrow?: string;
+  exploreShopTitle?: string;
+  exploreShopCount?: number;
+  showBrandIntroSection?: boolean;
+  showCustomerFavouritesSection?: boolean;
+  productDisplayFont?: ProductDisplayFont;
+  productImageFit?: ProductImageFit;
   instagramUrl: string;
   tiktokUrl: string;
   brandIntro: string;
@@ -168,6 +222,21 @@ export type SiteSettings = {
   mission: string;
   vision: string;
   promoCampaign: PromoCampaignConfig;
+};
+
+export type ExchangeRateInfo = {
+  configured: boolean;
+  rate: number | null;
+  lrdRoundingStep: number;
+  updatedByEmail?: string | null;
+  updatedAt?: string | null;
+  notes?: string | null;
+};
+
+export type PosCartItem = {
+  product: Product;
+  selectedVariant: ProductVariant | null;
+  quantity: number;
 };
 
 export type CartItem = {

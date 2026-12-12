@@ -1,10 +1,13 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import { supabase, isSupabaseConfigured } from '../lib/supabase';
 
+type StaffRole = 'admin' | 'super_admin' | 'manager' | 'cashier' | 'inventory_clerk';
+
 interface AdminUser {
   id: string;
   email: string;
-  role: 'admin' | 'super_admin';
+  fullName?: string;
+  role: StaffRole;
 }
 
 export interface PersistenceStatus {
@@ -27,24 +30,53 @@ interface AuthContextType {
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
 const ADMIN_SESSION_USER_KEY = 'novaluxe_admin_user_session';
-const ADMIN_SESSION_TOKEN_KEY = 'novaluxe_admin_auth_token';
 
-async function verifySupabaseAdminProfile(userId: string): Promise<'admin' | 'super_admin' | null> {
-  if (!isSupabaseConfigured || !supabase || !userId) return null;
+const ALLOWED_UI_ROLES = new Set<StaffRole>(['super_admin', 'admin', 'manager', 'cashier', 'inventory_clerk']);
+
+type StaffProfileResult =
+  | { ok: true; role: StaffRole; fullName?: string }
+  | { ok: false; errorReason?: string };
+
+async function verifySupabaseAdminProfile(userId: string): Promise<StaffProfileResult> {
+  if (!isSupabaseConfigured || !supabase || !userId) return { ok: false };
   try {
     const { data, error } = await supabase
       .from('admin_profiles')
-      .select('role')
+      .select('role, full_name, is_active')
       .eq('user_id', userId)
       .maybeSingle();
 
-    if (!error && data && (data.role === 'admin' || data.role === 'super_admin')) {
-      return data.role;
+    if (error) {
+      const msg = String(error.message || '');
+      if (msg.includes('is_active') || String(error.code || '') === '42703') {
+        return {
+          ok: false,
+          errorReason: 'Database migration 20261120_pos_physical_checkout.sql is required (missing admin_profiles.is_active column).'
+        };
+      }
+      return { ok: false, errorReason: 'Failed to verify active staff status in admin_profiles.' };
     }
+
+    if (!data) {
+      return { ok: false, errorReason: 'This account is not registered in public.admin_profiles.' };
+    }
+
+    if (data.is_active !== true) {
+      return { ok: false, errorReason: 'This staff account has been deactivated.' };
+    }
+
+    if (!ALLOWED_UI_ROLES.has(data.role as StaffRole)) {
+      return { ok: false, errorReason: 'Assigned staff role is not recognized.' };
+    }
+
+    return {
+      ok: true,
+      role: data.role as StaffRole,
+      fullName: typeof data.full_name === 'string' && data.full_name.trim() ? data.full_name.trim() : undefined
+    };
   } catch {
-    // admin_profiles lookup failed or not authorized
+    return { ok: false };
   }
-  return null;
 }
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -65,7 +97,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     });
     try {
       sessionStorage.removeItem(ADMIN_SESSION_USER_KEY);
-      sessionStorage.removeItem(ADMIN_SESSION_TOKEN_KEY);
+    } catch {}
+    try {
+      localStorage.removeItem('novaluxe_orders_v1');
     } catch {}
   }, []);
 
@@ -78,11 +112,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       try {
         const { data } = await supabase.auth.getSession();
         if (data.session?.user?.id) {
-          const role = await verifySupabaseAdminProfile(data.session.user.id);
-          if (role) {
+          const profile = await verifySupabaseAdminProfile(data.session.user.id);
+          if (profile.ok) {
             supabaseClientSession = true;
           } else if (!diagnostic) {
-            diagnostic = `Supabase Auth signed in, but User UUID (${data.session.user.id}) is not registered in public.admin_profiles.`;
+            diagnostic =
+              profile.errorReason ||
+              `Supabase Auth signed in, but User UUID (${data.session.user.id}) is not an active staff profile in public.admin_profiles.`;
           }
         }
       } catch {
@@ -90,97 +126,51 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
     }
 
-    let token: string | null = null;
-    try {
-      token = sessionStorage.getItem(ADMIN_SESSION_TOKEN_KEY);
-    } catch {}
-
-    if (token) {
-      try {
-        const res = await fetch('/api/admin/persist', {
-          method: 'GET',
-          headers: { Authorization: `Bearer ${token}` }
-        });
-        if (res.ok) {
-          const data = await res.json().catch(() => ({}));
-          serverServiceRole = Boolean(data?.hasServiceRole);
-        }
-      } catch {}
-    }
-
-    if (!supabaseClientSession && !serverServiceRole && !diagnostic) {
+    if (!supabaseClientSession && !diagnostic) {
       diagnostic =
-        'Remote writes require either a Supabase Auth admin user listed in public.admin_profiles OR SUPABASE_SERVICE_ROLE_KEY set on the server.';
-    } else if (supabaseClientSession || serverServiceRole) {
+        'Remote writes require a Supabase Auth admin user listed in public.admin_profiles with an active staff status.';
+    } else if (supabaseClientSession) {
       diagnostic = null;
     }
 
     const nextStatus: PersistenceStatus = {
       supabaseClientSession,
-      serverServiceRole,
+      serverServiceRole: false,
       diagnostic
     };
     setPersistenceStatus(nextStatus);
     return nextStatus;
   }, []);
 
-  // Check and verify existing session on mount before granting any admin UI access
+  // Check and verify existing Supabase Auth session on mount before granting any admin UI access
   useEffect(() => {
     let isMounted = true;
 
     async function verifyExistingSession() {
       try {
-        // 1. Check Supabase Auth session ONLY if user has an authorized admin_profiles record
+        // Check Supabase Auth session strictly requiring an authorized active admin_profiles record
         if (isSupabaseConfigured && supabase) {
           try {
             const { data } = await supabase.auth.getSession();
             if (data.session?.user && isMounted) {
-              const adminRole = await verifySupabaseAdminProfile(data.session.user.id);
-              if (adminRole && isMounted) {
+              const profile = await verifySupabaseAdminProfile(data.session.user.id);
+              if (profile.ok && isMounted) {
                 const verifiedUser: AdminUser = {
                   id: data.session.user.id,
                   email: data.session.user.email || 'administrator',
-                  role: adminRole
+                  fullName:
+                    profile.fullName ||
+                    data.session.user.user_metadata?.full_name ||
+                    data.session.user.email ||
+                    'Store Staff',
+                  role: profile.role
                 };
                 setAdminUser(verifiedUser);
-                try {
-                  sessionStorage.setItem(ADMIN_SESSION_USER_KEY, JSON.stringify(verifiedUser));
-                } catch {}
                 await evaluatePersistenceCapabilities();
                 return;
               }
-              // Clear unprivileged Supabase session
+              // Clear unprivileged or deactivated Supabase session
               await supabase.auth.signOut().catch(() => {});
-            }
-          } catch {
-            // Continue to backend token verification
-          }
-        }
-
-        // 2. Check backend HMAC session token against /api/admin/verify
-        let token: string | null = null;
-        try {
-          token = sessionStorage.getItem(ADMIN_SESSION_TOKEN_KEY);
-        } catch {}
-
-        if (token && isMounted) {
-          try {
-            const res = await fetch('/api/admin/verify', {
-              method: 'GET',
-              headers: {
-                Authorization: `Bearer ${token}`
-              }
-            });
-            if (res.ok) {
-              const data = await res.json();
-              if (data.valid && data.user && isMounted) {
-                setAdminUser(data.user);
-                try {
-                  sessionStorage.setItem(ADMIN_SESSION_USER_KEY, JSON.stringify(data.user));
-                } catch {}
-                await evaluatePersistenceCapabilities();
-                return;
-              }
             }
           } catch {
             // Verification failed
@@ -206,37 +196,29 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       } = supabase.auth.onAuthStateChange(async (_event, session) => {
         if (!isMounted) return;
         if (session?.user) {
-          const adminRole = await verifySupabaseAdminProfile(session.user.id);
+          const profile = await verifySupabaseAdminProfile(session.user.id);
           if (!isMounted) return;
-          if (adminRole) {
+          if (profile.ok) {
             const user: AdminUser = {
               id: session.user.id,
               email: session.user.email || 'administrator',
-              role: adminRole
+              fullName:
+                profile.fullName ||
+                session.user.user_metadata?.full_name ||
+                session.user.email ||
+                'Store Staff',
+              role: profile.role
             };
             setAdminUser(user);
-            try {
-              sessionStorage.setItem(ADMIN_SESSION_USER_KEY, JSON.stringify(user));
-            } catch {}
             evaluatePersistenceCapabilities().catch(() => {});
           } else {
             await supabase?.auth.signOut().catch(() => {});
-            let hasBackendToken = false;
-            try {
-              hasBackendToken = Boolean(sessionStorage.getItem(ADMIN_SESSION_TOKEN_KEY));
-            } catch {}
-            if (!hasBackendToken && isMounted) {
-              setAdminUser(null);
+            if (isMounted) {
+              clearSession();
             }
           }
-        } else {
-          let hasBackendToken = false;
-          try {
-            hasBackendToken = Boolean(sessionStorage.getItem(ADMIN_SESSION_TOKEN_KEY));
-          } catch {}
-          if (!hasBackendToken && isMounted) {
-            setAdminUser(null);
-          }
+        } else if (isMounted) {
+          clearSession();
         }
       });
 
@@ -251,125 +233,71 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
   }, [clearSession, evaluatePersistenceCapabilities]);
 
-  const login = async (identifierInput: string, pass: string): Promise<{ success: boolean; error?: string }> => {
-    const trimmed = identifierInput.trim();
+  const login = async (emailInput: string, pass: string): Promise<{ success: boolean; error?: string }> => {
+    const trimmed = emailInput.trim();
     if (!trimmed || !pass) {
-      return { success: false, error: 'Please enter both username/email and password.' };
+      return { success: false, error: 'Please enter both email and password.' };
     }
 
-    let supabaseDiagnostic: string | null = null;
-
-    // 1. Try Supabase Auth first if configured and user entered an email, requiring admin_profiles verification
-    if (isSupabaseConfigured && supabase && trimmed.includes('@')) {
-      try {
-        const { data, error } = await supabase.auth.signInWithPassword({
-          email: trimmed,
-          password: pass
-        });
-        if (!error && data?.user) {
-          const adminRole = await verifySupabaseAdminProfile(data.user.id);
-          if (adminRole) {
-            const user: AdminUser = {
-              id: data.user.id,
-              email: data.user.email || trimmed,
-              role: adminRole
-            };
-            setAdminUser(user);
-            try {
-              sessionStorage.setItem(ADMIN_SESSION_USER_KEY, JSON.stringify(user));
-            } catch {}
-            await evaluatePersistenceCapabilities();
-            return { success: true };
-          }
-          // Authenticated in Supabase Auth, but NOT listed in admin_profiles
-          await supabase.auth.signOut().catch(() => {});
-          return {
-            success: false,
-            error: 'This account does not have NOVALUXE administrator privileges in admin_profiles.'
-          };
-        } else if (error) {
-          supabaseDiagnostic = `Supabase Auth sign-in note: ${error.message}`;
-        }
-      } catch (err: any) {
-        supabaseDiagnostic = err?.message || 'Supabase Auth request failed.';
-      }
+    if (!isSupabaseConfigured || !supabase) {
+      return {
+        success: false,
+        error: 'Supabase authentication is not configured. Please check environment settings.'
+      };
     }
 
-    // 2. Authenticate through secure backend API route
+    if (!trimmed.includes('@')) {
+      return {
+        success: false,
+        error: 'Please enter your registered staff email address.'
+      };
+    }
+
     try {
-      const res = await fetch('/api/admin/login', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({
-          email: trimmed,
-          username: trimmed,
-          password: pass
-        })
+      const { data, error } = await supabase.auth.signInWithPassword({
+        email: trimmed,
+        password: pass
       });
 
-      const data = await res.json().catch(() => ({}));
-
-      if (res.ok && data.success && data.token && data.user) {
-        setAdminUser(data.user);
-        try {
-          sessionStorage.setItem(ADMIN_SESSION_USER_KEY, JSON.stringify(data.user));
-          sessionStorage.setItem(ADMIN_SESSION_TOKEN_KEY, data.token);
-        } catch {}
-
-        // Also establish Supabase Auth session for RLS-protected Storage/DB writes
-        if (isSupabaseConfigured && supabase && data.supabaseEmail) {
-          try {
-            const expectedEmail = String(data.supabaseEmail).trim().toLowerCase();
-            const { data: sessionData } = await supabase.auth.getSession();
-            const existingUser = sessionData.session?.user;
-            let reuseExisting = false;
-
-            if (existingUser) {
-              const sameEmail = (existingUser.email || '').trim().toLowerCase() === expectedEmail;
-              const existingRole = sameEmail ? await verifySupabaseAdminProfile(existingUser.id) : null;
-              if (sameEmail && existingRole) {
-                reuseExisting = true;
-              } else {
-                await supabase.auth.signOut().catch(() => {});
-              }
-            }
-
-            if (!reuseExisting) {
-              const { data: signData, error: signErr } = await supabase.auth.signInWithPassword({
-                email: expectedEmail,
-                password: pass
-              });
-              if (signErr) {
-                supabaseDiagnostic = `Supabase Auth could not sign in as ${expectedEmail} (${signErr.message}).`;
-              } else if (signData?.user?.id) {
-                const role = await verifySupabaseAdminProfile(signData.user.id);
-                if (!role) {
-                  supabaseDiagnostic = `Signed into Supabase Auth (${expectedEmail}), but User UUID ${signData.user.id} is missing from public.admin_profiles.`;
-                  await supabase.auth.signOut().catch(() => {});
-                } else {
-                  supabaseDiagnostic = null;
-                }
-              }
-            }
-          } catch (err: any) {
-            supabaseDiagnostic = err?.message || 'Background Supabase Auth check failed.';
-          }
-        }
-
-        await evaluatePersistenceCapabilities(supabaseDiagnostic);
-        return { success: true };
+      if (error || !data?.user) {
+        clearSession();
+        return {
+          success: false,
+          error: error?.message || 'Invalid staff credentials.'
+        };
       }
 
-      return {
-        success: false,
-        error: data.error || 'Invalid administrator credentials.'
+      const profile = await verifySupabaseAdminProfile(data.user.id);
+      if (!profile.ok) {
+        await supabase.auth.signOut().catch(() => {});
+        clearSession();
+        return {
+          success: false,
+          error:
+            profile.errorReason ||
+            'This account does not have active NOVALUXE staff privileges in admin_profiles.'
+        };
+      }
+
+      const user: AdminUser = {
+        id: data.user.id,
+        email: data.user.email || trimmed,
+        fullName:
+          profile.fullName ||
+          data.user.user_metadata?.full_name ||
+          data.user.email ||
+          trimmed,
+        role: profile.role
       };
-    } catch {
+      setAdminUser(user);
+      await evaluatePersistenceCapabilities();
+      return { success: true };
+    } catch (err: any) {
+      await supabase.auth.signOut().catch(() => {});
+      clearSession();
       return {
         success: false,
-        error: 'Unable to connect to authentication server. Please check your network and try again.'
+        error: err?.message || 'Unable to connect to Supabase authentication. Please try again.'
       };
     }
   };
@@ -384,11 +312,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const getAuthToken = useCallback(async (): Promise<string | null> => {
-    try {
-      const token = sessionStorage.getItem(ADMIN_SESSION_TOKEN_KEY);
-      if (token) return token;
-    } catch {}
-
+    // Strictly require individual Supabase Auth JWT
     if (isSupabaseConfigured && supabase) {
       try {
         const { data } = await supabase.auth.getSession();
@@ -397,6 +321,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
       } catch {}
     }
+
     return null;
   }, []);
 

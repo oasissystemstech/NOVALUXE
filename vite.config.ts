@@ -10,6 +10,9 @@ import { processAdminPersist } from './api/admin/persist.js';
 import { processAdminLogin } from './api/admin/login.js';
 import { processAdminVerify } from './api/admin/verify.js';
 import { processAnalyzeProduct } from './api/admin/analyze-product.js';
+import { processPosCheckout } from './api/pos/checkout.js';
+import { processPosExchangeRate } from './api/pos/exchange-rate.js';
+import { processPosVoid } from './api/pos/void.js';
 
 function adminAuthDevPlugin(serverEnv: Record<string, string>) {
   return {
@@ -30,53 +33,81 @@ function adminAuthDevPlugin(serverEnv: Record<string, string>) {
           res.end(JSON.stringify(body));
         };
 
-        if (urlPath === '/api/orders/lookup') {
-          if (applyCors(req, res, 'POST,OPTIONS', mergedEnv) === 'ended') return;
-          if (req.method !== 'POST') return sendJson(405, { error: 'Method Not Allowed' });
-          const result = await processOrderLookup(req, mergedEnv);
-          return sendJson(result.status, result.body, result.headers);
-        }
+        try {
+          if (urlPath === '/api/orders/lookup') {
+            if (applyCors(req, res, 'POST,OPTIONS', mergedEnv) === 'ended') return;
+            if (req.method !== 'POST') return sendJson(405, { error: 'Method Not Allowed' });
+            const result = await processOrderLookup(req, mergedEnv);
+            return sendJson(result.status, result.body, result.headers);
+          }
 
-        if (urlPath === '/api/orders/checkout') {
-          if (applyCors(req, res, 'POST,OPTIONS', mergedEnv) === 'ended') return;
-          if (req.method !== 'POST') return sendJson(405, { error: 'Method Not Allowed' });
-          const result = await processCheckoutOrder(req, mergedEnv);
-          return sendJson(result.status, result.body, result.headers);
-        }
+          if (urlPath === '/api/orders/checkout') {
+            if (applyCors(req, res, 'POST,OPTIONS', mergedEnv) === 'ended') return;
+            if (req.method !== 'POST') return sendJson(405, { error: 'Method Not Allowed' });
+            const result = await processCheckoutOrder(req, mergedEnv);
+            return sendJson(result.status, result.body, result.headers);
+          }
 
-        if (urlPath === '/api/admin/storage-sign') {
-          if (applyCors(req, res, 'POST,OPTIONS', mergedEnv) === 'ended') return;
-          if (req.method !== 'POST') return sendJson(405, { error: 'Method Not Allowed' });
-          const result = await processSignedStorageRequest(req, mergedEnv);
-          return sendJson(result.status, result.body);
-        }
+          if (urlPath === '/api/pos/checkout') {
+            if (applyCors(req, res, 'GET,POST,OPTIONS', mergedEnv) === 'ended') return;
+            if (req.method !== 'GET' && req.method !== 'POST') return sendJson(405, { error: 'Method Not Allowed' });
+            const result = await processPosCheckout(req, mergedEnv);
+            return sendJson(result.status, result.body);
+          }
 
-        if (urlPath === '/api/admin/persist') {
-          if (applyCors(req, res, 'GET,POST,OPTIONS', mergedEnv) === 'ended') return;
-          if (req.method !== 'GET' && req.method !== 'POST') return sendJson(405, { error: 'Method Not Allowed' });
-          const result = await processAdminPersist(req, mergedEnv);
-          return sendJson(result.status, result.body);
-        }
+          if (urlPath === '/api/pos/exchange-rate') {
+            if (applyCors(req, res, 'GET,POST,OPTIONS', mergedEnv) === 'ended') return;
+            if (req.method !== 'GET' && req.method !== 'POST') return sendJson(405, { error: 'Method Not Allowed' });
+            const result = await processPosExchangeRate(req, mergedEnv);
+            return sendJson(result.status, result.body);
+          }
 
-        if (urlPath === '/api/admin/login') {
-          if (applyCors(req, res, 'POST,OPTIONS', mergedEnv) === 'ended') return;
-          if (req.method !== 'POST') return sendJson(405, { error: 'Method Not Allowed' });
-          const result = await processAdminLogin(req, mergedEnv);
-          return sendJson(result.status, result.body, result.headers);
-        }
+          if (urlPath === '/api/pos/void') {
+            if (applyCors(req, res, 'POST,OPTIONS', mergedEnv) === 'ended') return;
+            if (req.method !== 'POST') return sendJson(405, { error: 'Method Not Allowed' });
+            const result = await processPosVoid(req, mergedEnv);
+            return sendJson(result.status, result.body);
+          }
 
-        if (urlPath === '/api/admin/verify') {
-          if (applyCors(req, res, 'GET,POST,OPTIONS', mergedEnv) === 'ended') return;
-          if (req.method !== 'GET' && req.method !== 'POST') return sendJson(405, { error: 'Method Not Allowed' });
-          const result = await processAdminVerify(req, mergedEnv);
-          return sendJson(result.status, result.body);
-        }
+          if (urlPath === '/api/admin/storage-sign') {
+            if (applyCors(req, res, 'POST,OPTIONS', mergedEnv) === 'ended') return;
+            if (req.method !== 'POST') return sendJson(405, { error: 'Method Not Allowed' });
+            const result = await processSignedStorageRequest(req, mergedEnv);
+            return sendJson(result.status, result.body);
+          }
 
-        if (urlPath === '/api/admin/analyze-product') {
-          if (applyCors(req, res, 'POST,OPTIONS', mergedEnv) === 'ended') return;
-          if (req.method !== 'POST') return sendJson(405, { error: 'Method Not Allowed' });
-          const result = await processAnalyzeProduct(req, mergedEnv);
-          return sendJson(result.status, result.body);
+          if (urlPath === '/api/admin/persist') {
+            if (applyCors(req, res, 'GET,POST,OPTIONS', mergedEnv) === 'ended') return;
+            if (req.method !== 'GET' && req.method !== 'POST') return sendJson(405, { error: 'Method Not Allowed' });
+            const result = await processAdminPersist(req, mergedEnv);
+            return sendJson(result.status, result.body);
+          }
+
+          if (urlPath === '/api/admin/login') {
+            if (applyCors(req, res, 'POST,OPTIONS', mergedEnv) === 'ended') return;
+            if (req.method !== 'POST') return sendJson(405, { error: 'Method Not Allowed' });
+            await processAdminLogin(req, res as any);
+            return;
+          }
+
+          if (urlPath === '/api/admin/verify') {
+            if (applyCors(req, res, 'GET,POST,OPTIONS', mergedEnv) === 'ended') return;
+            if (req.method !== 'GET' && req.method !== 'POST') return sendJson(405, { error: 'Method Not Allowed' });
+            const result = await processAdminVerify(req, mergedEnv);
+            return sendJson(result.status, result.body);
+          }
+
+          if (urlPath === '/api/admin/analyze-product') {
+            if (applyCors(req, res, 'POST,OPTIONS', mergedEnv) === 'ended') return;
+            if (req.method !== 'POST') return sendJson(405, { error: 'Method Not Allowed' });
+            const result = await processAnalyzeProduct(req, mergedEnv);
+            return sendJson(result.status, result.body);
+          }
+        } catch (err: any) {
+          if (!res.headersSent) {
+            return sendJson(500, { error: err?.message || 'Internal API middleware error.' });
+          }
+          return;
         }
 
         next();

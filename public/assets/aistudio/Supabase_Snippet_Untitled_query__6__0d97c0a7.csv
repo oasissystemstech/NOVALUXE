@@ -1,0 +1,5 @@
+section,item,details
+1_BARCODE_DUP_GROUPS,products.barcode,0
+1_SKU_DUP_GROUPS,products.sku,0
+2_ADMIN_PROFILES,super_admin,"{""total"": 1, ""with_full_name"": 0, ""with_staff_code"": 0, ""active_or_no_is_active_col"": 1}"
+3_ORDERS_SUMMARY,orders_enums_and_phone,"{""total_orders"": 1, ""distinct_order_status"": [""Confirmed""], ""distinct_sales_channel"": [null], ""distinct_payment_method"": [null], ""distinct_payment_status"": [""Pending Verification""], ""distinct_delivery_method"": [""Pickup""], ""short_or_null_phone_count"": 0}"

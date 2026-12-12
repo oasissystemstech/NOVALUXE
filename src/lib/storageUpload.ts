@@ -10,7 +10,6 @@ export interface UploadMediaOptions {
   maxBytes: number;
   allowedMimeTypes: string[];
   allowedExtensions: string[];
-  adminToken?: string | null;
 }
 
 export interface UploadMediaResult {
@@ -18,16 +17,6 @@ export interface UploadMediaResult {
   bucket: string;
   path: string;
   authMode: 'supabase_session' | 'signed_url';
-}
-
-const ADMIN_SESSION_TOKEN_KEY = 'novaluxe_admin_auth_token';
-
-function readStoredAdminToken(): string | null {
-  try {
-    return sessionStorage.getItem(ADMIN_SESSION_TOKEN_KEY);
-  } catch {
-    return null;
-  }
 }
 
 function sanitizeFileName(name: string): string {
@@ -112,10 +101,15 @@ async function hasVerifiedSupabaseAdminSession(): Promise<boolean> {
     if (!userId) return false;
     const { data: profile, error } = await supabase
       .from('admin_profiles')
-      .select('role')
+      .select('role, is_active')
       .eq('user_id', userId)
       .maybeSingle();
-    return Boolean(!error && profile && (profile.role === 'admin' || profile.role === 'super_admin'));
+    return Boolean(
+      !error &&
+        profile &&
+        profile.is_active === true &&
+        (profile.role === 'admin' || profile.role === 'super_admin' || profile.role === 'manager')
+    );
   } catch {
     return false;
   }
@@ -179,8 +173,9 @@ export async function uploadMediaToSupabaseStorage(
     }
   }
 
-  // 2. Fall back to authenticated server-signed upload URL (requires SUPABASE_SERVICE_ROLE_KEY on server)
-  const token = options.adminToken || readStoredAdminToken();
+  // 2. Fall back to authenticated server-signed upload URL using the active individual Supabase Auth JWT
+  const { data: sessionData } = await supabase.auth.getSession();
+  const token = sessionData.session?.access_token || null;
   if (token) {
     const signRes = await fetch('/api/admin/storage-sign', {
       method: 'POST',

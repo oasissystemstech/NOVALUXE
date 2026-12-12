@@ -2,7 +2,7 @@ import type { IncomingMessage, ServerResponse } from 'http';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import { cleanEnv, readJsonBody } from '../_lib/canonicalCatalog.js';
 import { applyCors } from '../_lib/cors.js';
-import { verifyAdminRequest } from '../_lib/adminAuth.js';
+import { CATALOG_ADMIN_ROLES, verifyAdminRequest } from '../_lib/adminAuth.js';
 
 interface VercelRequest extends IncomingMessage {
   body?: any;
@@ -33,7 +33,7 @@ export async function processAnalyzeProduct(
   const auth = await verifyAdminRequest(req, envSource);
   authDurationMs = Date.now() - tAuthStart;
 
-  if (!auth.authorized || (auth.role !== 'admin' && auth.role !== 'super_admin')) {
+  if (!auth.authorized || !auth.role || !CATALOG_ADMIN_ROLES.has(auth.role)) {
     return {
       status: auth.configError ? 503 : auth.authorized ? 403 : 401,
       body: { error: auth.reason || 'Unauthorized administrative request. Please sign in again.' }

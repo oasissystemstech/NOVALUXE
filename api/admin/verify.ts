@@ -18,7 +18,15 @@ export async function processAdminVerify(
   envSource: Record<string, string | undefined> = process.env
 ): Promise<{ status: number; body: Record<string, any> }> {
   const result = await verifyAdminRequest(req, envSource);
-  if (!result.authorized || (result.role !== 'admin' && result.role !== 'super_admin')) {
+  if (
+    !result.authorized ||
+    !result.role ||
+    (result.role !== 'admin' &&
+      result.role !== 'super_admin' &&
+      result.role !== 'manager' &&
+      result.role !== 'cashier' &&
+      result.role !== 'inventory_clerk')
+  ) {
     return {
       status: result.configError ? 503 : 401,
       body: {
@@ -36,6 +44,7 @@ export async function processAdminVerify(
       user: {
         id: result.userId || 'usr-admin-sennel',
         email: result.email || serverAdminEmail || 'administrator',
+        fullName: result.fullName || result.email || 'administrator',
         role: result.role
       }
     }

@@ -1,0 +1,4 @@
+schema_name,proname,args
+pg_catalog,gen_random_uuid,
+extensions,gen_random_uuid,
+extensions,uuid_generate_v4,

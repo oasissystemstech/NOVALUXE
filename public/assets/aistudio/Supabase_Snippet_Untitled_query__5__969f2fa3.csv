@@ -1,0 +1,146 @@
+section,item,details
+1_FUNCTION,adjust_product_stock,MISSING
+1_FUNCTION,create_checkout_order,MISSING
+1_FUNCTION,create_pos_sale,MISSING
+1_FUNCTION,is_novaluxe_admin(),"{""owner"": ""postgres"", ""config"": [""search_path=public""], ""grants"": ""postgres:EXECUTE, authenticated:EXECUTE, service_role:EXECUTE"", ""status"": ""EXISTS"", ""arg_count"": 0, ""return_type"": ""boolean"", ""identity_args"": """", ""security_definer"": true}"
+1_FUNCTION,is_novaluxe_manager_or_admin,MISSING
+1_FUNCTION,is_novaluxe_pos_staff,MISSING
+1_FUNCTION,is_novaluxe_super_admin(),"{""owner"": ""postgres"", ""config"": [""search_path=public""], ""grants"": ""postgres:EXECUTE, authenticated:EXECUTE, service_role:EXECUTE"", ""status"": ""EXISTS"", ""arg_count"": 0, ""return_type"": ""boolean"", ""identity_args"": """", ""security_definer"": true}"
+1_FUNCTION,lookup_order_by_reference,MISSING
+1_FUNCTION,"save_product_with_images(p_id uuid, p_name text, p_slug text, p_description text, p_price numeric, p_currency text, p_category_id uuid, p_category_slug text, p_sku text, p_stock_quantity integer, p_is_available boolean, p_is_featured boolean, p_is_new_arrival boolean, p_is_best_seller boolean, p_brand text, p_product_type text, p_size_or_volume text, p_specifications text, p_key_ingredients jsonb, p_features jsonb, p_tags jsonb, p_images jsonb)","{""owner"": ""postgres"", ""config"": [""search_path=public""], ""grants"": ""postgres:EXECUTE, authenticated:EXECUTE, service_role:EXECUTE"", ""status"": ""EXISTS"", ""arg_count"": 22, ""return_type"": ""jsonb"", ""identity_args"": ""p_id uuid, p_name text, p_slug text, p_description text, p_price numeric, p_currency text, p_category_id uuid, p_category_slug text, p_sku text, p_stock_quantity integer, p_is_available boolean, p_is_featured boolean, p_is_new_arrival boolean, p_is_best_seller boolean, p_brand text, p_product_type text, p_size_or_volume text, p_specifications text, p_key_ingredients jsonb, p_features jsonb, p_tags jsonb, p_images jsonb"", ""security_definer"": true}"
+1_FUNCTION,set_active_exchange_rate,MISSING
+1_FUNCTION,verify_order_payment,MISSING
+1_FUNCTION,void_pos_order,MISSING
+2_OBJECT,admin_profiles,table
+2_OBJECT,checkout_rate_limits,MISSING
+2_OBJECT,exchange_rates,MISSING
+2_OBJECT,inventory_movements,MISSING
+2_OBJECT,order_items,table
+2_OBJECT,orders,table
+2_OBJECT,pos_receipt_seq,MISSING
+2_OBJECT,product_variants,table
+2_OBJECT,products,table
+3_COLUMN,admin_profiles.created_at,"{""scale"": null, ""default"": ""timezone('utc'::text, now())"", ""ordinal"": 4, ""data_type"": ""timestamp with time zone"", ""precision"": null, ""is_nullable"": ""NO""}"
+3_COLUMN,admin_profiles.email,"{""scale"": null, ""default"": null, ""ordinal"": 7, ""data_type"": ""text"", ""precision"": null, ""is_nullable"": ""YES""}"
+3_COLUMN,admin_profiles.full_name,"{""scale"": null, ""default"": null, ""ordinal"": 5, ""data_type"": ""text"", ""precision"": null, ""is_nullable"": ""YES""}"
+3_COLUMN,admin_profiles.id,"{""scale"": null, ""default"": ""uuid_generate_v4()"", ""ordinal"": 1, ""data_type"": ""uuid"", ""precision"": null, ""is_nullable"": ""NO""}"
+3_COLUMN,admin_profiles.is_active,"{""scale"": null, ""default"": ""true"", ""ordinal"": 6, ""data_type"": ""boolean"", ""precision"": null, ""is_nullable"": ""NO""}"
+3_COLUMN,admin_profiles.role,"{""scale"": null, ""default"": ""'admin'::text"", ""ordinal"": 3, ""data_type"": ""text"", ""precision"": null, ""is_nullable"": ""YES""}"
+3_COLUMN,admin_profiles.staff_code,"{""scale"": null, ""default"": null, ""ordinal"": 8, ""data_type"": ""text"", ""precision"": null, ""is_nullable"": ""YES""}"
+3_COLUMN,admin_profiles.user_id,"{""scale"": null, ""default"": null, ""ordinal"": 2, ""data_type"": ""uuid"", ""precision"": null, ""is_nullable"": ""NO""}"
+3_COLUMN,order_items.id,"{""scale"": null, ""default"": ""uuid_generate_v4()"", ""ordinal"": 1, ""data_type"": ""uuid"", ""precision"": null, ""is_nullable"": ""NO""}"
+3_COLUMN,order_items.order_id,"{""scale"": null, ""default"": null, ""ordinal"": 2, ""data_type"": ""uuid"", ""precision"": null, ""is_nullable"": ""NO""}"
+3_COLUMN,order_items.product_id,"{""scale"": null, ""default"": null, ""ordinal"": 3, ""data_type"": ""uuid"", ""precision"": null, ""is_nullable"": ""YES""}"
+3_COLUMN,order_items.product_name,"{""scale"": null, ""default"": null, ""ordinal"": 4, ""data_type"": ""text"", ""precision"": null, ""is_nullable"": ""NO""}"
+3_COLUMN,order_items.quantity,"{""scale"": 0, ""default"": null, ""ordinal"": 6, ""data_type"": ""integer"", ""precision"": 32, ""is_nullable"": ""NO""}"
+3_COLUMN,order_items.selected_variant,"{""scale"": null, ""default"": null, ""ordinal"": 5, ""data_type"": ""text"", ""precision"": null, ""is_nullable"": ""YES""}"
+3_COLUMN,order_items.subtotal,"{""scale"": 2, ""default"": null, ""ordinal"": 8, ""data_type"": ""numeric"", ""precision"": 10, ""is_nullable"": ""NO""}"
+3_COLUMN,order_items.unit_price,"{""scale"": 2, ""default"": null, ""ordinal"": 7, ""data_type"": ""numeric"", ""precision"": 10, ""is_nullable"": ""NO""}"
+3_COLUMN,orders.created_at,"{""scale"": null, ""default"": ""timezone('utc'::text, now())"", ""ordinal"": 17, ""data_type"": ""timestamp with time zone"", ""precision"": null, ""is_nullable"": ""NO""}"
+3_COLUMN,orders.currency,"{""scale"": null, ""default"": ""'USD'::text"", ""ordinal"": 13, ""data_type"": ""text"", ""precision"": null, ""is_nullable"": ""NO""}"
+3_COLUMN,orders.customer_email,"{""scale"": null, ""default"": null, ""ordinal"": 6, ""data_type"": ""text"", ""precision"": null, ""is_nullable"": ""YES""}"
+3_COLUMN,orders.customer_id,"{""scale"": null, ""default"": null, ""ordinal"": 3, ""data_type"": ""uuid"", ""precision"": null, ""is_nullable"": ""YES""}"
+3_COLUMN,orders.customer_name,"{""scale"": null, ""default"": null, ""ordinal"": 4, ""data_type"": ""text"", ""precision"": null, ""is_nullable"": ""NO""}"
+3_COLUMN,orders.customer_notes,"{""scale"": null, ""default"": null, ""ordinal"": 16, ""data_type"": ""text"", ""precision"": null, ""is_nullable"": ""YES""}"
+3_COLUMN,orders.customer_phone,"{""scale"": null, ""default"": null, ""ordinal"": 5, ""data_type"": ""text"", ""precision"": null, ""is_nullable"": ""NO""}"
+3_COLUMN,orders.delivery_address,"{""scale"": null, ""default"": null, ""ordinal"": 8, ""data_type"": ""text"", ""precision"": null, ""is_nullable"": ""NO""}"
+3_COLUMN,orders.delivery_fee,"{""scale"": 2, ""default"": ""0.00"", ""ordinal"": 10, ""data_type"": ""numeric"", ""precision"": 10, ""is_nullable"": ""YES""}"
+3_COLUMN,orders.delivery_location,"{""scale"": null, ""default"": null, ""ordinal"": 7, ""data_type"": ""text"", ""precision"": null, ""is_nullable"": ""NO""}"
+3_COLUMN,orders.delivery_method,"{""scale"": null, ""default"": null, ""ordinal"": 9, ""data_type"": ""text"", ""precision"": null, ""is_nullable"": ""NO""}"
+3_COLUMN,orders.id,"{""scale"": null, ""default"": ""uuid_generate_v4()"", ""ordinal"": 1, ""data_type"": ""uuid"", ""precision"": null, ""is_nullable"": ""NO""}"
+3_COLUMN,orders.order_reference,"{""scale"": null, ""default"": null, ""ordinal"": 2, ""data_type"": ""text"", ""precision"": null, ""is_nullable"": ""NO""}"
+3_COLUMN,orders.order_status,"{""scale"": null, ""default"": ""'Pending'::text"", ""ordinal"": 14, ""data_type"": ""text"", ""precision"": null, ""is_nullable"": ""YES""}"
+3_COLUMN,orders.payment_status,"{""scale"": null, ""default"": ""'Unpaid'::text"", ""ordinal"": 15, ""data_type"": ""text"", ""precision"": null, ""is_nullable"": ""YES""}"
+3_COLUMN,orders.subtotal,"{""scale"": 2, ""default"": null, ""ordinal"": 11, ""data_type"": ""numeric"", ""precision"": 10, ""is_nullable"": ""NO""}"
+3_COLUMN,orders.total_amount,"{""scale"": 2, ""default"": null, ""ordinal"": 12, ""data_type"": ""numeric"", ""precision"": 10, ""is_nullable"": ""NO""}"
+3_COLUMN,orders.updated_at,"{""scale"": null, ""default"": ""timezone('utc'::text, now())"", ""ordinal"": 18, ""data_type"": ""timestamp with time zone"", ""precision"": null, ""is_nullable"": ""NO""}"
+3_COLUMN,product_variants.created_at,"{""scale"": null, ""default"": ""timezone('utc'::text, now())"", ""ordinal"": 7, ""data_type"": ""timestamp with time zone"", ""precision"": null, ""is_nullable"": ""NO""}"
+3_COLUMN,product_variants.id,"{""scale"": null, ""default"": ""uuid_generate_v4()"", ""ordinal"": 1, ""data_type"": ""uuid"", ""precision"": null, ""is_nullable"": ""NO""}"
+3_COLUMN,product_variants.price_adjustment,"{""scale"": 2, ""default"": ""0.00"", ""ordinal"": 5, ""data_type"": ""numeric"", ""precision"": 10, ""is_nullable"": ""YES""}"
+3_COLUMN,product_variants.product_id,"{""scale"": null, ""default"": null, ""ordinal"": 2, ""data_type"": ""uuid"", ""precision"": null, ""is_nullable"": ""NO""}"
+3_COLUMN,product_variants.stock_quantity,"{""scale"": 0, ""default"": ""0"", ""ordinal"": 6, ""data_type"": ""integer"", ""precision"": 32, ""is_nullable"": ""YES""}"
+3_COLUMN,product_variants.variant_name,"{""scale"": null, ""default"": null, ""ordinal"": 3, ""data_type"": ""text"", ""precision"": null, ""is_nullable"": ""NO""}"
+3_COLUMN,product_variants.variant_value,"{""scale"": null, ""default"": null, ""ordinal"": 4, ""data_type"": ""text"", ""precision"": null, ""is_nullable"": ""NO""}"
+3_COLUMN,products.brand,"{""scale"": null, ""default"": null, ""ordinal"": 16, ""data_type"": ""text"", ""precision"": null, ""is_nullable"": ""YES""}"
+3_COLUMN,products.category_id,"{""scale"": null, ""default"": null, ""ordinal"": 7, ""data_type"": ""uuid"", ""precision"": null, ""is_nullable"": ""YES""}"
+3_COLUMN,products.created_at,"{""scale"": null, ""default"": ""timezone('utc'::text, now())"", ""ordinal"": 14, ""data_type"": ""timestamp with time zone"", ""precision"": null, ""is_nullable"": ""NO""}"
+3_COLUMN,products.currency,"{""scale"": null, ""default"": ""'USD'::text"", ""ordinal"": 6, ""data_type"": ""text"", ""precision"": null, ""is_nullable"": ""NO""}"
+3_COLUMN,products.description,"{""scale"": null, ""default"": null, ""ordinal"": 4, ""data_type"": ""text"", ""precision"": null, ""is_nullable"": ""NO""}"
+3_COLUMN,products.features,"{""scale"": null, ""default"": ""'[]'::jsonb"", ""ordinal"": 21, ""data_type"": ""jsonb"", ""precision"": null, ""is_nullable"": ""YES""}"
+3_COLUMN,products.id,"{""scale"": null, ""default"": ""uuid_generate_v4()"", ""ordinal"": 1, ""data_type"": ""uuid"", ""precision"": null, ""is_nullable"": ""NO""}"
+3_COLUMN,products.is_available,"{""scale"": null, ""default"": ""true"", ""ordinal"": 10, ""data_type"": ""boolean"", ""precision"": null, ""is_nullable"": ""YES""}"
+3_COLUMN,products.is_best_seller,"{""scale"": null, ""default"": ""false"", ""ordinal"": 13, ""data_type"": ""boolean"", ""precision"": null, ""is_nullable"": ""YES""}"
+3_COLUMN,products.is_featured,"{""scale"": null, ""default"": ""false"", ""ordinal"": 11, ""data_type"": ""boolean"", ""precision"": null, ""is_nullable"": ""YES""}"
+3_COLUMN,products.is_new_arrival,"{""scale"": null, ""default"": ""false"", ""ordinal"": 12, ""data_type"": ""boolean"", ""precision"": null, ""is_nullable"": ""YES""}"
+3_COLUMN,products.key_ingredients,"{""scale"": null, ""default"": ""'[]'::jsonb"", ""ordinal"": 20, ""data_type"": ""jsonb"", ""precision"": null, ""is_nullable"": ""YES""}"
+3_COLUMN,products.name,"{""scale"": null, ""default"": null, ""ordinal"": 2, ""data_type"": ""text"", ""precision"": null, ""is_nullable"": ""NO""}"
+3_COLUMN,products.price,"{""scale"": 2, ""default"": null, ""ordinal"": 5, ""data_type"": ""numeric"", ""precision"": 10, ""is_nullable"": ""NO""}"
+3_COLUMN,products.product_type,"{""scale"": null, ""default"": null, ""ordinal"": 17, ""data_type"": ""text"", ""precision"": null, ""is_nullable"": ""YES""}"
+3_COLUMN,products.size_or_volume,"{""scale"": null, ""default"": null, ""ordinal"": 18, ""data_type"": ""text"", ""precision"": null, ""is_nullable"": ""YES""}"
+3_COLUMN,products.sku,"{""scale"": null, ""default"": null, ""ordinal"": 8, ""data_type"": ""text"", ""precision"": null, ""is_nullable"": ""NO""}"
+3_COLUMN,products.slug,"{""scale"": null, ""default"": null, ""ordinal"": 3, ""data_type"": ""text"", ""precision"": null, ""is_nullable"": ""NO""}"
+3_COLUMN,products.specifications,"{""scale"": null, ""default"": null, ""ordinal"": 19, ""data_type"": ""text"", ""precision"": null, ""is_nullable"": ""YES""}"
+3_COLUMN,products.stock_quantity,"{""scale"": 0, ""default"": ""0"", ""ordinal"": 9, ""data_type"": ""integer"", ""precision"": 32, ""is_nullable"": ""YES""}"
+3_COLUMN,products.tags,"{""scale"": null, ""default"": ""'[]'::jsonb"", ""ordinal"": 22, ""data_type"": ""jsonb"", ""precision"": null, ""is_nullable"": ""YES""}"
+3_COLUMN,products.updated_at,"{""scale"": null, ""default"": ""timezone('utc'::text, now())"", ""ordinal"": 15, ""data_type"": ""timestamp with time zone"", ""precision"": null, ""is_nullable"": ""NO""}"
+4_CONSTRAINT,admin_profiles.admin_profiles_pkey,"{""type"": ""p"", ""validated"": true, ""definition"": ""PRIMARY KEY (id)""}"
+4_CONSTRAINT,admin_profiles.admin_profiles_role_check,"{""type"": ""c"", ""validated"": true, ""definition"": ""CHECK ((role = ANY (ARRAY['admin'::text, 'super_admin'::text])))""}"
+4_CONSTRAINT,admin_profiles.admin_profiles_user_id_key,"{""type"": ""u"", ""validated"": true, ""definition"": ""UNIQUE (user_id)""}"
+4_CONSTRAINT,order_items.order_items_order_id_fkey,"{""type"": ""f"", ""validated"": true, ""definition"": ""FOREIGN KEY (order_id) REFERENCES orders(id) ON DELETE CASCADE""}"
+4_CONSTRAINT,order_items.order_items_pkey,"{""type"": ""p"", ""validated"": true, ""definition"": ""PRIMARY KEY (id)""}"
+4_CONSTRAINT,order_items.order_items_product_id_fkey,"{""type"": ""f"", ""validated"": true, ""definition"": ""FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE SET NULL""}"
+4_CONSTRAINT,order_items.order_items_quantity_check,"{""type"": ""c"", ""validated"": true, ""definition"": ""CHECK ((quantity > 0))""}"
+4_CONSTRAINT,order_items.order_items_subtotal_check,"{""type"": ""c"", ""validated"": true, ""definition"": ""CHECK ((subtotal >= (0)::numeric))""}"
+4_CONSTRAINT,order_items.order_items_unit_price_check,"{""type"": ""c"", ""validated"": true, ""definition"": ""CHECK ((unit_price >= (0)::numeric))""}"
+4_CONSTRAINT,orders.orders_customer_id_fkey,"{""type"": ""f"", ""validated"": true, ""definition"": ""FOREIGN KEY (customer_id) REFERENCES customers(id) ON DELETE SET NULL""}"
+4_CONSTRAINT,orders.orders_delivery_fee_check,"{""type"": ""c"", ""validated"": true, ""definition"": ""CHECK ((delivery_fee >= (0)::numeric))""}"
+4_CONSTRAINT,orders.orders_delivery_method_check,"{""type"": ""c"", ""validated"": true, ""definition"": ""CHECK ((delivery_method = ANY (ARRAY['Delivery'::text, 'Pickup'::text])))""}"
+4_CONSTRAINT,orders.orders_order_reference_key,"{""type"": ""u"", ""validated"": true, ""definition"": ""UNIQUE (order_reference)""}"
+4_CONSTRAINT,orders.orders_order_status_check,"{""type"": ""c"", ""validated"": true, ""definition"": ""CHECK ((order_status = ANY (ARRAY['Pending'::text, 'Confirmed'::text, 'Processing'::text, 'Ready for Pickup'::text, 'Out for Delivery'::text, 'Completed'::text, 'Cancelled'::text])))""}"
+4_CONSTRAINT,orders.orders_payment_status_check,"{""type"": ""c"", ""validated"": true, ""definition"": ""CHECK ((payment_status = ANY (ARRAY['Unpaid'::text, 'Pending Verification'::text, 'Paid'::text])))""}"
+4_CONSTRAINT,orders.orders_pkey,"{""type"": ""p"", ""validated"": true, ""definition"": ""PRIMARY KEY (id)""}"
+4_CONSTRAINT,orders.orders_subtotal_check,"{""type"": ""c"", ""validated"": true, ""definition"": ""CHECK ((subtotal >= (0)::numeric))""}"
+4_CONSTRAINT,orders.orders_total_amount_check,"{""type"": ""c"", ""validated"": true, ""definition"": ""CHECK ((total_amount >= (0)::numeric))""}"
+4_CONSTRAINT,product_variants.product_variants_pkey,"{""type"": ""p"", ""validated"": true, ""definition"": ""PRIMARY KEY (id)""}"
+4_CONSTRAINT,product_variants.product_variants_product_id_fkey,"{""type"": ""f"", ""validated"": true, ""definition"": ""FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE CASCADE""}"
+4_CONSTRAINT,product_variants.product_variants_stock_quantity_check,"{""type"": ""c"", ""validated"": true, ""definition"": ""CHECK ((stock_quantity >= 0))""}"
+4_CONSTRAINT,products.products_category_id_fkey,"{""type"": ""f"", ""validated"": true, ""definition"": ""FOREIGN KEY (category_id) REFERENCES categories(id) ON DELETE SET NULL""}"
+4_CONSTRAINT,products.products_pkey,"{""type"": ""p"", ""validated"": true, ""definition"": ""PRIMARY KEY (id)""}"
+4_CONSTRAINT,products.products_price_check,"{""type"": ""c"", ""validated"": true, ""definition"": ""CHECK ((price >= (0)::numeric))""}"
+4_CONSTRAINT,products.products_sku_not_blank,"{""type"": ""c"", ""validated"": true, ""definition"": ""CHECK ((btrim(sku) <> ''::text))""}"
+4_CONSTRAINT,products.products_slug_key,"{""type"": ""u"", ""validated"": true, ""definition"": ""UNIQUE (slug)""}"
+4_CONSTRAINT,products.products_stock_quantity_check,"{""type"": ""c"", ""validated"": true, ""definition"": ""CHECK ((stock_quantity >= 0))""}"
+5_INDEX,admin_profiles.admin_profiles_pkey,CREATE UNIQUE INDEX admin_profiles_pkey ON public.admin_profiles USING btree (id)
+5_INDEX,admin_profiles.admin_profiles_user_id_key,CREATE UNIQUE INDEX admin_profiles_user_id_key ON public.admin_profiles USING btree (user_id)
+5_INDEX,order_items.idx_order_items_order,CREATE INDEX idx_order_items_order ON public.order_items USING btree (order_id)
+5_INDEX,order_items.order_items_pkey,CREATE UNIQUE INDEX order_items_pkey ON public.order_items USING btree (id)
+5_INDEX,orders.idx_orders_customer_phone,CREATE INDEX idx_orders_customer_phone ON public.orders USING btree (customer_phone)
+5_INDEX,orders.idx_orders_reference,CREATE INDEX idx_orders_reference ON public.orders USING btree (order_reference)
+5_INDEX,orders.orders_order_reference_key,CREATE UNIQUE INDEX orders_order_reference_key ON public.orders USING btree (order_reference)
+5_INDEX,orders.orders_pkey,CREATE UNIQUE INDEX orders_pkey ON public.orders USING btree (id)
+5_INDEX,product_variants.product_variants_pkey,CREATE UNIQUE INDEX product_variants_pkey ON public.product_variants USING btree (id)
+5_INDEX,products.idx_products_category,CREATE INDEX idx_products_category ON public.products USING btree (category_id)
+5_INDEX,products.idx_products_slug,CREATE INDEX idx_products_slug ON public.products USING btree (slug)
+5_INDEX,products.products_pkey,CREATE UNIQUE INDEX products_pkey ON public.products USING btree (id)
+5_INDEX,products.products_sku_normalized_unique,CREATE UNIQUE INDEX products_sku_normalized_unique ON public.products USING btree (lower(btrim(sku)))
+5_INDEX,products.products_slug_key,CREATE UNIQUE INDEX products_slug_key ON public.products USING btree (slug)
+6_RLS_POLICY,admin_profiles.Admins can read their own profile,"{""cmd"": ""SELECT"", ""qual"": ""(user_id = auth.uid())"", ""roles"": [""authenticated""], ""permissive"": ""PERMISSIVE"", ""with_check"": null}"
+6_RLS_POLICY,order_items.Admins full access to order items,"{""cmd"": ""ALL"", ""qual"": ""(auth.role() = 'authenticated'::text)"", ""roles"": [""public""], ""permissive"": ""PERMISSIVE"", ""with_check"": null}"
+6_RLS_POLICY,order_items.Public can submit order items,"{""cmd"": ""INSERT"", ""qual"": null, ""roles"": [""public""], ""permissive"": ""PERMISSIVE"", ""with_check"": ""true""}"
+6_RLS_POLICY,order_items.Public can view order items,"{""cmd"": ""SELECT"", ""qual"": ""true"", ""roles"": [""public""], ""permissive"": ""PERMISSIVE"", ""with_check"": null}"
+6_RLS_POLICY,orders.Admins full access to orders,"{""cmd"": ""ALL"", ""qual"": ""(auth.role() = 'authenticated'::text)"", ""roles"": [""public""], ""permissive"": ""PERMISSIVE"", ""with_check"": null}"
+6_RLS_POLICY,orders.Public can submit orders,"{""cmd"": ""INSERT"", ""qual"": null, ""roles"": [""public""], ""permissive"": ""PERMISSIVE"", ""with_check"": ""true""}"
+6_RLS_POLICY,orders.Public can view order by reference,"{""cmd"": ""SELECT"", ""qual"": ""true"", ""roles"": [""public""], ""permissive"": ""PERMISSIVE"", ""with_check"": null}"
+6_RLS_POLICY,products.Admins full access to products,"{""cmd"": ""ALL"", ""qual"": ""is_novaluxe_admin()"", ""roles"": [""public""], ""permissive"": ""PERMISSIVE"", ""with_check"": null}"
+6_RLS_POLICY,products.Public can view available products,"{""cmd"": ""SELECT"", ""qual"": ""(is_available = true)"", ""roles"": [""public""], ""permissive"": ""PERMISSIVE"", ""with_check"": null}"
+7_TABLE_GRANT,admin_profiles -> authenticated,SELECT
+7_TABLE_GRANT,admin_profiles -> postgres,"DELETE, INSERT, REFERENCES, SELECT, TRIGGER, TRUNCATE, UPDATE"
+7_TABLE_GRANT,admin_profiles -> service_role,"DELETE, INSERT, REFERENCES, SELECT, TRIGGER, TRUNCATE, UPDATE"
+7_TABLE_GRANT,order_items -> postgres,"DELETE, INSERT, REFERENCES, SELECT, TRIGGER, TRUNCATE, UPDATE"
+7_TABLE_GRANT,order_items -> service_role,"DELETE, INSERT, REFERENCES, SELECT, TRIGGER, TRUNCATE, UPDATE"
+7_TABLE_GRANT,orders -> postgres,"DELETE, INSERT, REFERENCES, SELECT, TRIGGER, TRUNCATE, UPDATE"
+7_TABLE_GRANT,orders -> service_role,"DELETE, INSERT, REFERENCES, SELECT, TRIGGER, TRUNCATE, UPDATE"
+7_TABLE_GRANT,products -> anon,SELECT
+7_TABLE_GRANT,products -> authenticated,"DELETE, INSERT, SELECT, UPDATE"
+7_TABLE_GRANT,products -> postgres,"DELETE, INSERT, REFERENCES, SELECT, TRIGGER, TRUNCATE, UPDATE"
+7_TABLE_GRANT,products -> service_role,"DELETE, INSERT, REFERENCES, SELECT, TRIGGER, TRUNCATE, UPDATE"

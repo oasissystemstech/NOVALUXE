@@ -6,7 +6,12 @@ import {
   readJsonBody
 } from '../_lib/canonicalCatalog.js';
 import { applyCors } from '../_lib/cors.js';
-import { verifyAdminRequest } from '../_lib/adminAuth.js';
+import {
+  CATALOG_ADMIN_ROLES,
+  INVENTORY_ADJUST_ROLES,
+  requireIndividualStaffAuth,
+  verifyAdminRequest
+} from '../_lib/adminAuth.js';
 import { isApprovedMediaUrl } from '../_lib/mediaValidation.js';
 
 interface VercelRequest extends IncomingMessage {
@@ -28,11 +33,10 @@ const ALLOWED_ORDER_STATUSES = new Set([
   'Processing',
   'Ready for Pickup',
   'Out for Delivery',
-  'Completed',
-  'Cancelled'
+  'Completed'
 ]);
 
-const ALLOWED_PAYMENT_STATUSES = new Set(['Unpaid', 'Pending Verification', 'Paid']);
+const ALLOWED_PAYMENT_STATUSES = new Set(['Unpaid', 'Pending Verification']);
 
 const ALLOWED_TOP_KEYS = new Set(['action', 'data']);
 
@@ -57,6 +61,7 @@ const ALLOWED_PRODUCT_KEYS = new Set([
   'categoryId',
   'categorySlug',
   'sku',
+  'barcode',
   'stockQuantity',
   'isAvailable',
   'isFeatured',
@@ -86,11 +91,21 @@ const ALLOWED_SETTINGS_KEYS = new Set([
   'currency',
   'deliveryFee',
   'pickupEnabled',
+  'usdToLrdRate',
+  'lrdRoundingStep',
   'announcementText',
   'announcementEnabled',
   'heroHeadline',
   'heroSubtitle',
   'heroImage',
+  'heroTextAlignment',
+  'exploreShopEyebrow',
+  'exploreShopTitle',
+  'exploreShopCount',
+  'showBrandIntroSection',
+  'showCustomerFavouritesSection',
+  'productDisplayFont',
+  'productImageFit',
   'instagramUrl',
   'tiktokUrl',
   'brandIntro',
@@ -192,6 +207,8 @@ function validateAndNormalizeSettings(
     ['announcementText', 500],
     ['heroHeadline', 300],
     ['heroSubtitle', 600],
+    ['exploreShopEyebrow', 120],
+    ['exploreShopTitle', 200],
     ['instagramUrl', 500],
     ['tiktokUrl', 500],
     ['brandIntro', 2000],
@@ -206,6 +223,38 @@ function validateAndNormalizeSettings(
     }
   }
 
+  if (raw.heroTextAlignment !== undefined && raw.heroTextAlignment !== 'left' && raw.heroTextAlignment !== 'center') {
+    return { ok: false, error: "settings.heroTextAlignment must be 'left' or 'center'." };
+  }
+  if (raw.exploreShopCount !== undefined) {
+    if (
+      typeof raw.exploreShopCount !== 'number' ||
+      !Number.isInteger(raw.exploreShopCount) ||
+      raw.exploreShopCount < 4 ||
+      raw.exploreShopCount > 48
+    ) {
+      return { ok: false, error: 'settings.exploreShopCount must be an integer between 4 and 48.' };
+    }
+  }
+  if (raw.showBrandIntroSection !== undefined && typeof raw.showBrandIntroSection !== 'boolean') {
+    return { ok: false, error: 'settings.showBrandIntroSection must be a boolean.' };
+  }
+  if (raw.showCustomerFavouritesSection !== undefined && typeof raw.showCustomerFavouritesSection !== 'boolean') {
+    return { ok: false, error: 'settings.showCustomerFavouritesSection must be a boolean.' };
+  }
+  if (
+    raw.productDisplayFont !== undefined &&
+    !['jakarta', 'dm-sans', 'manrope', 'outfit'].includes(raw.productDisplayFont)
+  ) {
+    return { ok: false, error: "settings.productDisplayFont must be 'jakarta', 'dm-sans', 'manrope', or 'outfit'." };
+  }
+  if (
+    raw.productImageFit !== undefined &&
+    !['smart', 'contain', 'cover'].includes(raw.productImageFit)
+  ) {
+    return { ok: false, error: "settings.productImageFit must be 'smart', 'contain', or 'cover'." };
+  }
+
   if (raw.deliveryFee !== undefined) {
     if (typeof raw.deliveryFee !== 'number' || !Number.isFinite(raw.deliveryFee) || raw.deliveryFee < 0 || raw.deliveryFee > 10_000) {
       return { ok: false, error: 'settings.deliveryFee must be a finite number between 0 and 10000.' };
@@ -217,6 +266,21 @@ function validateAndNormalizeSettings(
   }
   if (raw.announcementEnabled !== undefined && typeof raw.announcementEnabled !== 'boolean') {
     return { ok: false, error: 'settings.announcementEnabled must be a boolean.' };
+  }
+  if (raw.usdToLrdRate !== undefined && raw.usdToLrdRate !== null) {
+    if (
+      typeof raw.usdToLrdRate !== 'number' ||
+      !Number.isFinite(raw.usdToLrdRate) ||
+      raw.usdToLrdRate <= 0 ||
+      raw.usdToLrdRate > 100_000
+    ) {
+      return { ok: false, error: 'settings.usdToLrdRate must be greater than 0 and at most 100,000.' };
+    }
+  }
+  if (raw.lrdRoundingStep !== undefined) {
+    if (![1, 5, 10, 50, 100].includes(Number(raw.lrdRoundingStep))) {
+      return { ok: false, error: 'settings.lrdRoundingStep must be 1, 5, 10, 50, or 100.' };
+    }
   }
 
   if (raw.phoneNumbers !== undefined) {
@@ -370,6 +434,7 @@ function validateProductPayload(
     categoryId: string | null;
     categorySlug: string | null;
     sku: string;
+    barcode: string | null;
     stockQuantity: number;
     isAvailable: boolean;
     isFeatured: boolean;
@@ -422,6 +487,12 @@ function validateProductPayload(
 
   const skuRes = assertStringField(raw.sku ?? '', 'SKU', { max: 80 });
   if (!skuRes.ok) return skuRes;
+
+  const barcodeRes = assertStringField(raw.barcode ?? '', 'Barcode', { max: 64 });
+  if (!barcodeRes.ok) return barcodeRes;
+  if (barcodeRes.value && /\s/.test(barcodeRes.value)) {
+    return { ok: false, error: 'Barcode must not contain whitespace characters.' };
+  }
 
   const categoryIdStr = raw.categoryId === undefined || raw.categoryId === null ? '' : String(raw.categoryId).trim();
   if (categoryIdStr && !UUID_REGEX.test(categoryIdStr)) {
@@ -491,6 +562,7 @@ function validateProductPayload(
         categoryId: categoryIdStr || null,
         categorySlug: categorySlugStr || null,
         sku: skuRes.value,
+        barcode: barcodeRes.value || null,
         stockQuantity,
         isAvailable: raw.isAvailable !== false,
         isFeatured: Boolean(raw.isFeatured),
@@ -537,9 +609,9 @@ export async function processAdminPersist(
   envSource: Record<string, string | undefined> = process.env
 ): Promise<{ status: number; body: Record<string, any> }> {
   const admin = await verifyAdminRequest(req, envSource);
-  if (!admin.authorized || (admin.role !== 'admin' && admin.role !== 'super_admin')) {
+  if (!admin.authorized || !admin.role) {
     return {
-      status: admin.configError ? 503 : admin.authorized ? 403 : 401,
+      status: admin.configError ? 503 : 401,
       body: { error: admin.reason || 'Unauthorized administrative request.' }
     };
   }
@@ -547,6 +619,12 @@ export async function processAdminPersist(
   const sb = getSupabaseServerConfig(envSource);
 
   if (req.method === 'GET') {
+    if (!CATALOG_ADMIN_ROLES.has(admin.role)) {
+      return {
+        status: 403,
+        body: { error: admin.reason || 'Unauthorized administrative request.' }
+      };
+    }
     return {
       status: 200,
       body: {
@@ -582,6 +660,20 @@ export async function processAdminPersist(
   const action = typeof body.action === 'string' ? body.action.trim() : '';
   const data = isPlainObject(body.data) ? body.data : {};
 
+  if (action === 'adjust_stock') {
+    if (!INVENTORY_ADJUST_ROLES.has(admin.role)) {
+      return {
+        status: 403,
+        body: { error: `Role '${admin.role}' is not authorized to adjust live inventory.` }
+      };
+    }
+  } else if (!CATALOG_ADMIN_ROLES.has(admin.role)) {
+    return {
+      status: 403,
+      body: { error: admin.reason || 'Forbidden: Insufficient privileges for administrative persistence.' }
+    };
+  }
+
   try {
     if (action === 'save_settings') {
       if (admin.role !== 'super_admin') {
@@ -596,6 +688,37 @@ export async function processAdminPersist(
       const validated = validateAndNormalizeSettings(data.settings, envSource);
       if (!validated.ok) {
         return { status: 400, body: { error: validated.error } };
+      }
+
+      // Check whether FX rate / rounding step is actually being altered; if so, require individual Super Admin JWT
+      let fxChanged = false;
+      const existingSettingsResp = await supabaseRest(
+        sb,
+        'site_settings?setting_key=eq.general_config&select=setting_value&limit=1'
+      ).catch(() => null);
+      if (existingSettingsResp?.ok) {
+        const existingRows = await existingSettingsResp.json().catch(() => []);
+        const prevCfg = Array.isArray(existingRows) && existingRows[0]?.setting_value ? existingRows[0].setting_value : {};
+        const nextRate = validated.value.usdToLrdRate;
+        const nextStep = validated.value.lrdRoundingStep;
+        if (
+          (nextRate !== undefined && Number(nextRate) !== Number(prevCfg?.usdToLrdRate)) ||
+          (nextStep !== undefined && Number(nextStep) !== Number(prevCfg?.lrdRoundingStep ?? 5))
+        ) {
+          fxChanged = true;
+        }
+      } else if (typeof validated.value.usdToLrdRate === 'number' && validated.value.usdToLrdRate > 0) {
+        fxChanged = true;
+      }
+
+      if (fxChanged && (admin.authMethod !== 'supabase_jwt' || !admin.userId)) {
+        return {
+          status: 403,
+          body: {
+            error:
+              'Individual Supabase Auth Super Admin sign-in is required to update the USD to LRD exchange rate or rounding rule.'
+          }
+        };
       }
 
       const resp = await supabaseRest(
@@ -617,6 +740,24 @@ export async function processAdminPersist(
           status: resp.status >= 400 ? resp.status : 500,
           body: { error: rows?.message || 'Failed to save site settings in Supabase.' }
         };
+      }
+
+      if (
+        fxChanged &&
+        admin.userId &&
+        typeof validated.value.usdToLrdRate === 'number' &&
+        validated.value.usdToLrdRate > 0
+      ) {
+        await supabaseRest(sb, 'rpc/set_active_exchange_rate', {
+          method: 'POST',
+          body: JSON.stringify({
+            p_rate: validated.value.usdToLrdRate,
+            p_lrd_rounding_step: Number(validated.value.lrdRoundingStep || 5),
+            p_updated_by: admin.userId,
+            p_updated_by_email: admin.email || '',
+            p_notes: 'Synced from Business Settings'
+          })
+        }).catch(() => {});
       }
 
       return { status: 200, body: { success: true, settings: validated.value } };
@@ -713,6 +854,7 @@ export async function processAdminPersist(
           p_category_id: p.categoryId,
           p_category_slug: p.categorySlug,
           p_sku: p.sku,
+          p_barcode: p.barcode,
           p_stock_quantity: p.stockQuantity,
           p_is_available: p.isAvailable,
           p_is_featured: p.isFeatured,
@@ -792,6 +934,208 @@ export async function processAdminPersist(
       return { status: 200, body: { success: true } };
     }
 
+    if (action === 'adjust_stock') {
+      const staffAuth = await requireIndividualStaffAuth(req, envSource, INVENTORY_ADJUST_ROLES);
+      if (!staffAuth.ok) {
+        return { status: staffAuth.status, body: { error: staffAuth.error } };
+      }
+      const staff = staffAuth.identity;
+
+      const dataKeyErr = assertAllowedKeys(
+        data,
+        new Set(['productId', 'variantId', 'adjustmentType', 'quantityDelta', 'newQuantity', 'expectedStock', 'reason']),
+        'adjust_stock data'
+      );
+      if (dataKeyErr) return { status: 400, body: { error: dataKeyErr } };
+
+      const productId = typeof data.productId === 'string' ? data.productId.trim() : '';
+      if (!UUID_REGEX.test(productId)) {
+        return { status: 400, body: { error: 'Valid productId (UUID) is required.' } };
+      }
+
+      const variantId =
+        data.variantId === undefined || data.variantId === null || data.variantId === ''
+          ? null
+          : String(data.variantId).trim();
+      if (variantId && !UUID_REGEX.test(variantId)) {
+        return { status: 400, body: { error: 'Invalid variantId format (UUID expected).' } };
+      }
+
+      const adjustmentType = String(data.adjustmentType || 'adjustment').trim().toLowerCase();
+      if (!['restock', 'adjustment', 'damage', 'set'].includes(adjustmentType)) {
+        return { status: 400, body: { error: 'adjustmentType must be restock, adjustment, damage, or set.' } };
+      }
+
+      const reasonRes = assertStringField(data.reason, 'Stock adjustment reason', {
+        required: true,
+        min: 3,
+        max: 300
+      });
+      if (!reasonRes.ok) return { status: 400, body: { error: reasonRes.error } };
+
+      const quantityDelta =
+        data.quantityDelta === undefined || data.quantityDelta === null ? null : Number(data.quantityDelta);
+      const newQuantity =
+        data.newQuantity === undefined || data.newQuantity === null ? null : Number(data.newQuantity);
+      const expectedStock =
+        data.expectedStock === undefined || data.expectedStock === null ? null : Number(data.expectedStock);
+
+      if (quantityDelta !== null && (!Number.isInteger(quantityDelta) || Math.abs(quantityDelta) > 1_000_000)) {
+        return { status: 400, body: { error: 'quantityDelta must be an integer.' } };
+      }
+      if (newQuantity !== null && (!Number.isInteger(newQuantity) || newQuantity < 0 || newQuantity > 1_000_000)) {
+        return { status: 400, body: { error: 'newQuantity must be an integer between 0 and 1,000,000.' } };
+      }
+      if (expectedStock !== null && (!Number.isInteger(expectedStock) || expectedStock < 0)) {
+        return { status: 400, body: { error: 'expectedStock must be a non-negative integer.' } };
+      }
+
+      const rpcResp = await supabaseRest(sb, 'rpc/adjust_product_stock', {
+        method: 'POST',
+        body: JSON.stringify({
+          p_product_id: productId,
+          p_variant_id: variantId,
+          p_adjustment_type: adjustmentType,
+          p_quantity_delta: quantityDelta,
+          p_new_quantity: newQuantity,
+          p_expected_stock: expectedStock,
+          p_reason: reasonRes.value,
+          p_staff_user_id: staff.userId,
+          p_staff_email: staff.email || ''
+        })
+      });
+
+      const rpcBody = await rpcResp.json().catch(() => null);
+      if (!rpcResp.ok) {
+        const msg = String(rpcBody?.message || rpcBody?.error || '');
+        const code = String(rpcBody?.code || '');
+        if (code === 'PGRST202' || code === '42883') {
+          return {
+            status: 503,
+            body: {
+              error:
+                'Stock adjustment function (adjust_product_stock) is not deployed. Run migration 20261120_pos_physical_checkout.sql.'
+            }
+          };
+        }
+        return {
+          status: code === '40001' ? 409 : rpcResp.status >= 400 ? rpcResp.status : 400,
+          body: { error: msg || 'Failed to adjust live stock in Supabase.' }
+        };
+      }
+
+      return { status: 200, body: { success: true, adjustment: rpcBody } };
+    }
+
+    if (action === 'cancel_order') {
+      const staffAuth = await requireIndividualStaffAuth(req, envSource, CATALOG_ADMIN_ROLES);
+      if (!staffAuth.ok) {
+        return { status: staffAuth.status, body: { error: staffAuth.error } };
+      }
+      const staff = staffAuth.identity;
+
+      const dataKeyErr = assertAllowedKeys(data, new Set(['orderReference', 'reason']), 'cancel_order data');
+      if (dataKeyErr) return { status: 400, body: { error: dataKeyErr } };
+
+      const orderReference = typeof data.orderReference === 'string' ? data.orderReference.trim().toUpperCase() : '';
+      if (!ORDER_REF_REGEX.test(orderReference)) {
+        return { status: 400, body: { error: 'Invalid orderReference format.' } };
+      }
+
+      const reasonRes = assertStringField(data.reason, 'Cancellation reason', {
+        required: true,
+        min: 3,
+        max: 300
+      });
+      if (!reasonRes.ok) return { status: 400, body: { error: reasonRes.error } };
+
+      const rpcResp = await supabaseRest(sb, 'rpc/cancel_online_order', {
+        method: 'POST',
+        body: JSON.stringify({
+          p_order_reference: orderReference,
+          p_reason: reasonRes.value,
+          p_staff_user_id: staff.userId,
+          p_staff_email: staff.email || ''
+        })
+      });
+
+      const rpcBody = await rpcResp.json().catch(() => null);
+      if (!rpcResp.ok) {
+        const msg = String(rpcBody?.message || rpcBody?.error || '');
+        const code = String(rpcBody?.code || '');
+        if (code === 'PGRST202' || code === '42883') {
+          return {
+            status: 503,
+            body: {
+              error:
+                'Order cancellation function (cancel_online_order) is not deployed. Run migration 20261120_pos_physical_checkout.sql.'
+            }
+          };
+        }
+        return {
+          status: code === '23505' ? 409 : rpcResp.status >= 400 ? rpcResp.status : 400,
+          body: { error: msg || 'Failed to cancel online order.' }
+        };
+      }
+
+      return { status: 200, body: { success: true, order: rpcBody } };
+    }
+
+    if (action === 'verify_external_payment') {
+      const staffAuth = await requireIndividualStaffAuth(req, envSource, CATALOG_ADMIN_ROLES);
+      if (!staffAuth.ok) {
+        return { status: staffAuth.status, body: { error: staffAuth.error } };
+      }
+      const staff = staffAuth.identity;
+
+      const dataKeyErr = assertAllowedKeys(
+        data,
+        new Set(['orderReference', 'paymentReference']),
+        'verify_external_payment data'
+      );
+      if (dataKeyErr) return { status: 400, body: { error: dataKeyErr } };
+
+      const orderReference = typeof data.orderReference === 'string' ? data.orderReference.trim().toUpperCase() : '';
+      if (!ORDER_REF_REGEX.test(orderReference)) {
+        return { status: 400, body: { error: 'Invalid orderReference format.' } };
+      }
+
+      const paymentReference = data.paymentReference
+        ? String(data.paymentReference).trim().slice(0, 120)
+        : null;
+
+      const rpcResp = await supabaseRest(sb, 'rpc/verify_order_payment', {
+        method: 'POST',
+        body: JSON.stringify({
+          p_order_reference: orderReference,
+          p_payment_reference: paymentReference,
+          p_staff_user_id: staff.userId,
+          p_staff_email: staff.email || ''
+        })
+      });
+
+      const rpcBody = await rpcResp.json().catch(() => null);
+      if (!rpcResp.ok) {
+        const msg = String(rpcBody?.message || rpcBody?.error || '');
+        const code = String(rpcBody?.code || '');
+        if (code === 'PGRST202' || code === '42883') {
+          return {
+            status: 503,
+            body: {
+              error:
+                'Payment verification function (verify_order_payment) is not deployed. Run migration 20261120_pos_physical_checkout.sql.'
+            }
+          };
+        }
+        return {
+          status: rpcResp.status >= 400 ? rpcResp.status : 400,
+          body: { error: msg || 'Failed to verify order payment.' }
+        };
+      }
+
+      return { status: 200, body: { success: true, order: rpcBody } };
+    }
+
     if (action === 'update_order_status') {
       const dataKeyErr = assertAllowedKeys(
         data,
@@ -807,11 +1151,49 @@ export async function processAdminPersist(
       if (!ORDER_REF_REGEX.test(orderReference)) {
         return { status: 400, body: { error: 'Invalid orderReference format.' } };
       }
+      if (orderStatus === 'Cancelled' || orderStatus === 'Voided' || orderStatus === 'Refunded') {
+        return {
+          status: 400,
+          body: {
+            error: `Cannot set status '${orderStatus}' directly. Use cancel_order (online) or /api/pos/void (POS) so inventory is atomically restored.`
+          }
+        };
+      }
       if (!ALLOWED_ORDER_STATUSES.has(orderStatus)) {
         return { status: 400, body: { error: `Invalid orderStatus '${orderStatus}'.` } };
       }
+      if (paymentStatus === 'Paid') {
+        return {
+          status: 400,
+          body: {
+            error:
+              'External payments cannot be marked Paid directly via status patch. Use verify_external_payment for audited settlement.'
+          }
+        };
+      }
       if (paymentStatus !== undefined && !ALLOWED_PAYMENT_STATUSES.has(paymentStatus)) {
         return { status: 400, body: { error: `Invalid paymentStatus '${paymentStatus}'.` } };
+      }
+
+      // Guard against transitioning already cancelled/voided/refunded orders back to active statuses
+      const currentResp = await supabaseRest(
+        sb,
+        `orders?order_reference=eq.${encodeURIComponent(orderReference)}&select=id,order_status&limit=1`
+      );
+      if (currentResp.ok) {
+        const currentRows = await currentResp.json().catch(() => []);
+        const currentOrder = Array.isArray(currentRows) ? currentRows[0] : null;
+        if (
+          currentOrder &&
+          ['Cancelled', 'Voided', 'Refunded'].includes(String(currentOrder.order_status || ''))
+        ) {
+          return {
+            status: 409,
+            body: {
+              error: `Order '${orderReference}' is ${currentOrder.order_status} and cannot be reopened.`
+            }
+          };
+        }
       }
 
       const updatePayload: Record<string, any> = { order_status: orderStatus };

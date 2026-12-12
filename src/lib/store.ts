@@ -1,4 +1,16 @@
-import { Category, Product, Order, Enquiry, SiteSettings, PromoCampaignConfig, BulkUploadHistoryEntry } from '../types';
+import {
+  Category,
+  Product,
+  Order,
+  PaymentStatus,
+  Enquiry,
+  SiteSettings,
+  PromoCampaignConfig,
+  BulkUploadHistoryEntry,
+  ExchangeRateInfo,
+  PosCurrency,
+  PosPaymentMethod
+} from '../types';
 import { supabase, isSupabaseConfigured } from './supabase';
 import { normalizeImageUrl } from './imageUtils';
 import {
@@ -42,6 +54,14 @@ export const INITIAL_SETTINGS: SiteSettings = {
   heroHeadline: 'Your Beauty. Your Essentials. Your NOVALUXE.',
   heroSubtitle: 'Discover beauty, personal care, and everyday essentials thoughtfully brought together for your lifestyle.',
   heroImage: '/images/hero/hero_beauty_cosmetics.jpg',
+  heroTextAlignment: 'left',
+  exploreShopEyebrow: 'Shop the Collection',
+  exploreShopTitle: 'Explore our Shop',
+  exploreShopCount: 12,
+  showBrandIntroSection: false,
+  showCustomerFavouritesSection: false,
+  productDisplayFont: 'jakarta',
+  productImageFit: 'smart',
   instagramUrl: 'https://www.instagram.com/sennel_bbm/',
   tiktokUrl: 'https://www.tiktok.com/@sennel_bbm',
   brandIntro:
@@ -505,12 +525,7 @@ class StoreRepository {
     }
   }
 
-  private async readAdminSessionToken(): Promise<string | null> {
-    try {
-      const hmacToken = sessionStorage.getItem('novaluxe_admin_auth_token');
-      if (hmacToken) return hmacToken;
-    } catch {}
-
+  private async readIndividualStaffJwt(): Promise<string | null> {
     if (supabase && isSupabaseConfigured) {
       try {
         const { data } = await supabase.auth.getSession();
@@ -519,7 +534,6 @@ class StoreRepository {
         }
       } catch {}
     }
-
     return null;
   }
 
@@ -531,20 +545,29 @@ class StoreRepository {
       if (!userId) return false;
       const { data: profile, error } = await supabase
         .from('admin_profiles')
-        .select('role')
+        .select('role, is_active')
         .eq('user_id', userId)
         .maybeSingle();
-      return Boolean(!error && profile && (profile.role === 'admin' || profile.role === 'super_admin'));
+      return Boolean(
+        !error &&
+          profile &&
+          profile.is_active === true &&
+          (profile.role === 'admin' || profile.role === 'super_admin' || profile.role === 'manager')
+      );
     } catch {
       return false;
     }
   }
 
-  private async persistViaAdminApi<T = any>(action: string, data: Record<string, any>): Promise<T> {
-    const token = await this.readAdminSessionToken();
+  private async persistViaAdminApi<T = any>(
+    action: string,
+    data: Record<string, any>
+  ): Promise<T> {
+    const token = await this.readIndividualStaffJwt();
+
     if (!token) {
       throw new Error(
-        'Administrator write session unavailable. Sign in again or configure SUPABASE_SERVICE_ROLE_KEY.'
+        'Individual Supabase Auth staff sign-in is required for audited administrative write operations.'
       );
     }
 
@@ -651,6 +674,16 @@ class StoreRepository {
           );
         if (!error) {
           persistedDirect = true;
+          const fxChanged =
+            (settings.usdToLrdRate !== undefined && Number(settings.usdToLrdRate) !== Number(current.usdToLrdRate)) ||
+            (settings.lrdRoundingStep !== undefined && Number(settings.lrdRoundingStep) !== Number(current.lrdRoundingStep ?? 5));
+          if (fxChanged && typeof updated.usdToLrdRate === 'number' && updated.usdToLrdRate > 0) {
+            await this.saveExchangeRateAsync({
+              rate: updated.usdToLrdRate,
+              lrdRoundingStep: updated.lrdRoundingStep || 5,
+              notes: 'Updated via Business Settings'
+            }).catch(() => {});
+          }
         } else {
           directError = error.message;
         }
@@ -877,6 +910,7 @@ class StoreRepository {
           p_category_id: resolvedCategoryId || null,
           p_category_slug: matchedCat?.slug || null,
           p_sku: toSave.sku || '',
+          p_barcode: toSave.barcode || null,
           p_stock_quantity: toSave.stockQuantity,
           p_is_available: toSave.isAvailable,
           p_is_featured: toSave.isFeatured,
@@ -923,6 +957,9 @@ class StoreRepository {
         toSave.id = persistedProductRow.id;
         if (persistedProductRow.category_id) {
           toSave.categoryId = persistedProductRow.category_id;
+        }
+        if (typeof persistedProductRow.stock_quantity === 'number') {
+          toSave.stockQuantity = Number(persistedProductRow.stock_quantity);
         }
         if (Array.isArray(persistedProductRow.images) && persistedProductRow.images.length > 0) {
           toSave.images = persistedProductRow.images;
@@ -1095,7 +1132,9 @@ class StoreRepository {
                 variantName: v.variant_name,
                 variantValue: v.variant_value,
                 priceAdjustment: Number(v.price_adjustment || 0),
-                stockQuantity: Number(v.stock_quantity || 0)
+                stockQuantity: Number(v.stock_quantity || 0),
+                sku: v.sku || undefined,
+                barcode: v.barcode || undefined
               }))
             : undefined;
 
@@ -1108,6 +1147,7 @@ class StoreRepository {
             currency: row.currency || 'USD',
             categoryId: row.category_id || '',
             sku: row.sku || '',
+            barcode: row.barcode || undefined,
             stockQuantity: Number(row.stock_quantity || 0),
             isAvailable: Boolean(row.is_available ?? true),
             isFeatured: Boolean(row.is_featured ?? false),
@@ -1166,7 +1206,19 @@ class StoreRepository {
     for (const item of confirmedOrder.items) {
       const pIdx = products.findIndex(p => p.id === item.productId || p.name === item.productName);
       if (pIdx >= 0) {
-        products[pIdx].stockQuantity = Math.max(0, products[pIdx].stockQuantity - item.quantity);
+        const prod = products[pIdx];
+        if (Array.isArray(prod.variants) && prod.variants.length > 0) {
+          if (item.variantId) {
+            prod.variants = prod.variants.map(v =>
+              v.id === item.variantId
+                ? { ...v, stockQuantity: Math.max(0, v.stockQuantity - item.quantity) }
+                : v
+            );
+          }
+          prod.stockQuantity = prod.variants.reduce((sum, v) => sum + Math.max(0, v.stockQuantity), 0);
+        } else {
+          prod.stockQuantity = Math.max(0, prod.stockQuantity - item.quantity);
+        }
       }
     }
     this.set(STORAGE_KEYS.PRODUCTS, products);
@@ -1326,55 +1378,463 @@ class StoreRepository {
     return null;
   }
 
-  async syncAdminOrdersFromSupabase(): Promise<Order[]> {
-    const localOrders = this.getOrders();
-    if (!supabase) return localOrders;
-    try {
-      const { data, error } = await supabase
-        .from('orders')
-        .select('*, order_items(*)')
-        .order('created_at', { ascending: false });
+  private mapOrderRow(row: any): Order {
+    return {
+      id: row.id,
+      orderReference: row.order_reference ?? row.orderReference,
+      customerId: (row.customer_id ?? row.customerId) || undefined,
+      customerName: row.customer_name ?? row.customerName ?? 'Walk-In Customer',
+      customerPhone: row.customer_phone ?? row.customerPhone ?? '',
+      customerEmail: (row.customer_email ?? row.customerEmail) || undefined,
+      deliveryLocation: row.delivery_location ?? row.deliveryLocation ?? 'Store Counter (ELWA Roundabout)',
+      deliveryAddress:
+        row.delivery_address ??
+        row.deliveryAddress ??
+        'NOVALUXE by Sennel Store Counter, GSA Road near ELWA Roundabout, Monrovia',
+      deliveryMethod: row.delivery_method ?? row.deliveryMethod ?? 'In-Store',
+      deliveryFee: Number(row.delivery_fee ?? row.deliveryFee ?? 0),
+      subtotal: Number(row.subtotal ?? 0),
+      totalAmount: Number(row.total_amount ?? row.totalAmount ?? 0),
+      currency: row.currency || '$',
+      orderStatus: row.order_status ?? row.orderStatus ?? 'Confirmed',
+      paymentStatus: row.payment_status ?? row.paymentStatus ?? 'Pending Verification',
+      salesChannel: (row.sales_channel ?? row.salesChannel) || 'online',
+      staffUserId: (row.staff_user_id ?? row.staffUserId) || undefined,
+      staffEmail: (row.staff_email ?? row.staffEmail) || undefined,
+      staffName: (row.staff_name ?? row.staffName) || undefined,
+      paymentMethod: (row.payment_method ?? row.paymentMethod) || undefined,
+      paymentReference: (row.payment_reference ?? row.paymentReference) || undefined,
+      discountAmount:
+        row.discount_amount !== undefined || row.discountAmount !== undefined
+          ? Number(row.discount_amount ?? row.discountAmount ?? 0)
+          : undefined,
+      discountReason: (row.discount_reason ?? row.discountReason) || undefined,
+      exchangeRateLrd:
+        row.exchange_rate_lrd !== undefined || row.exchangeRateLrd !== undefined
+          ? row.exchange_rate_lrd !== null && row.exchangeRateLrd !== null
+            ? Number(row.exchange_rate_lrd ?? row.exchangeRateLrd)
+            : null
+          : undefined,
+      lrdRoundingStep:
+        row.lrd_rounding_step !== undefined || row.lrdRoundingStep !== undefined
+          ? Number(row.lrd_rounding_step ?? row.lrdRoundingStep ?? 5)
+          : undefined,
+      baseSubtotalUsd:
+        row.base_subtotal_usd !== undefined || row.baseSubtotalUsd !== undefined
+          ? Number(row.base_subtotal_usd ?? row.baseSubtotalUsd ?? 0)
+          : undefined,
+      baseDiscountUsd:
+        row.base_discount_usd !== undefined || row.baseDiscountUsd !== undefined
+          ? Number(row.base_discount_usd ?? row.baseDiscountUsd ?? 0)
+          : undefined,
+      baseTotalUsd:
+        row.base_total_usd !== undefined || row.baseTotalUsd !== undefined
+          ? Number(row.base_total_usd ?? row.baseTotalUsd ?? 0)
+          : undefined,
+      amountTendered:
+        row.amount_tendered !== undefined || row.amountTendered !== undefined
+          ? Number(row.amount_tendered ?? row.amountTendered ?? 0)
+          : undefined,
+      changeDue:
+        row.change_due !== undefined || row.changeDue !== undefined
+          ? Number(row.change_due ?? row.changeDue ?? 0)
+          : undefined,
+      cancelledAt: (row.cancelled_at ?? row.cancelledAt) || undefined,
+      cancelledBy: (row.cancelled_by ?? row.cancelledBy) || undefined,
+      cancelledByEmail: (row.cancelled_by_email ?? row.cancelledByEmail) || undefined,
+      cancelReason: (row.cancel_reason ?? row.cancelReason) || undefined,
+      voidedAt: (row.voided_at ?? row.voidedAt) || undefined,
+      voidedBy: (row.voided_by ?? row.voidedBy) || undefined,
+      voidedByEmail: (row.voided_by_email ?? row.voidedByEmail) || undefined,
+      voidReason: (row.void_reason ?? row.voidReason) || undefined,
+      stockRestoredAt: (row.stock_restored_at ?? row.stockRestoredAt) || undefined,
+      paymentVerifiedAt: (row.payment_verified_at ?? row.paymentVerifiedAt) || undefined,
+      paymentVerifiedByEmail: (row.payment_verified_by_email ?? row.paymentVerifiedByEmail) || undefined,
+      customerNotes: (row.customer_notes ?? row.customerNotes) || undefined,
+      items: Array.isArray(row.order_items ?? row.items)
+        ? (row.order_items ?? row.items).map((item: any) => ({
+            id: item.id,
+            orderId: item.order_id ?? item.orderId ?? row.id,
+            productId: item.product_id ?? item.productId ?? '',
+            variantId: (item.variant_id ?? item.variantId) || undefined,
+            productName: item.product_name ?? item.productName,
+            selectedVariant: (item.selected_variant ?? item.selectedVariant) || undefined,
+            skuSnapshot: (item.sku_snapshot ?? item.skuSnapshot) || undefined,
+            barcodeSnapshot: (item.barcode_snapshot ?? item.barcodeSnapshot) || undefined,
+            quantity: Number(item.quantity || 1),
+            unitPrice: Number(item.unit_price ?? item.unitPrice ?? 0),
+            subtotal: Number(item.subtotal || 0)
+          }))
+        : [],
+      createdAt: row.created_at ?? row.createdAt ?? new Date().toISOString(),
+      updatedAt: row.updated_at ?? row.updatedAt ?? row.created_at ?? new Date().toISOString()
+    };
+  }
 
-      if (!error && Array.isArray(data)) {
-        const mapped: Order[] = data.map((row: any) => ({
-          id: row.id,
-          orderReference: row.order_reference,
-          customerId: row.customer_id || undefined,
-          customerName: row.customer_name,
-          customerPhone: row.customer_phone,
-          customerEmail: row.customer_email || undefined,
-          deliveryLocation: row.delivery_location,
-          deliveryAddress: row.delivery_address,
-          deliveryMethod: row.delivery_method,
-          deliveryFee: Number(row.delivery_fee || 0),
-          subtotal: Number(row.subtotal || 0),
-          totalAmount: Number(row.total_amount || 0),
-          currency: row.currency || '$',
-          orderStatus: row.order_status,
-          paymentStatus: row.payment_status,
-          customerNotes: row.customer_notes || undefined,
-          items: Array.isArray(row.order_items)
-            ? row.order_items.map((item: any) => ({
-                id: item.id,
-                orderId: item.order_id || row.id,
-                productId: item.product_id || '',
-                productName: item.product_name,
-                selectedVariant: item.selected_variant || undefined,
-                quantity: Number(item.quantity || 1),
-                unitPrice: Number(item.unit_price || 0),
-                subtotal: Number(item.subtotal || 0)
-              }))
-            : [],
-          createdAt: row.created_at,
-          updatedAt: row.updated_at || row.created_at
-        }));
-        this.set(STORAGE_KEYS.ORDERS, mapped);
-        return mapped;
-      }
-    } catch {
-      // Keep local orders if admin Supabase Auth session is unavailable
+  async syncAdminOrdersFromSupabase(): Promise<Order[]> {
+    if (!supabase) {
+      throw new Error('Supabase client is not configured.');
     }
-    return localOrders;
+    const { data, error } = await supabase
+      .from('orders')
+      .select('*, order_items(*)')
+      .order('created_at', { ascending: false });
+
+    if (error) {
+      throw new Error(error.message || 'Failed to sync orders from Supabase database.');
+    }
+
+    if (!Array.isArray(data)) {
+      throw new Error('Invalid order records returned from database.');
+    }
+
+    const mapped: Order[] = data.map((row: any) => this.mapOrderRow(row));
+    this.set(STORAGE_KEYS.ORDERS, mapped);
+    return mapped;
+  }
+
+  async fetchActiveExchangeRateAsync(): Promise<ExchangeRateInfo> {
+    const token = await this.readIndividualStaffJwt();
+    const settingsRate = Number(this.getSettings().usdToLrdRate);
+    const settingsStep = Number(this.getSettings().lrdRoundingStep || 5);
+
+    if (token) {
+      try {
+        const res = await fetch('/api/pos/exchange-rate', {
+          method: 'GET',
+          headers: { Authorization: `Bearer ${token}` }
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data?.success) {
+          return {
+            configured: Boolean(data.configured && Number(data.rate) > 0),
+            rate: Number(data.rate) > 0 ? Number(data.rate) : null,
+            lrdRoundingStep: Number(data.lrdRoundingStep || settingsStep || 5),
+            updatedByEmail: data.updatedByEmail || null,
+            updatedAt: data.updatedAt || null,
+            notes: data.notes || null
+          };
+        }
+      } catch {
+        // Fallback to configured site_settings value only if explicitly positive
+      }
+    }
+
+    if (Number.isFinite(settingsRate) && settingsRate > 0) {
+      return {
+        configured: true,
+        rate: settingsRate,
+        lrdRoundingStep: settingsStep
+      };
+    }
+
+    return {
+      configured: false,
+      rate: null,
+      lrdRoundingStep: settingsStep
+    };
+  }
+
+  async saveExchangeRateAsync(payload: {
+    rate: number;
+    lrdRoundingStep?: number;
+    notes?: string;
+  }): Promise<ExchangeRateInfo> {
+    const token = await this.readIndividualStaffJwt();
+    if (!token) {
+      throw new Error(
+        'Individual Supabase Auth Super Admin sign-in is required to update the USD to LRD exchange rate.'
+      );
+    }
+
+    const res = await fetch('/api/pos/exchange-rate', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`
+      },
+      body: JSON.stringify(payload)
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data?.success) {
+      throw new Error(data?.error || 'Failed to update exchange rate.');
+    }
+
+    const currentSettings = this.getSettings();
+    this.set(STORAGE_KEYS.SETTINGS, {
+      ...currentSettings,
+      usdToLrdRate: Number(data.rate),
+      lrdRoundingStep: Number(data.lrdRoundingStep || 5)
+    });
+
+    return {
+      configured: true,
+      rate: Number(data.rate),
+      lrdRoundingStep: Number(data.lrdRoundingStep || 5),
+      updatedByEmail: data.updatedByEmail || null,
+      updatedAt: data.updatedAt || null,
+      notes: data.notes || null
+    };
+  }
+
+  async fetchRecentPosSalesAsync(): Promise<Order[]> {
+    const cachedPosSales = this.getOrders().filter(o => o.salesChannel === 'pos');
+    const token = await this.readIndividualStaffJwt().catch(() => null);
+    if (!token) {
+      return cachedPosSales;
+    }
+
+    try {
+      const res = await fetch('/api/pos/checkout', {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${token}` }
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.success || !Array.isArray(data.sales)) {
+        return cachedPosSales;
+      }
+      const mapped = data.sales.map((row: any) => this.mapOrderRow(row));
+      const nonPos = this.getOrders().filter(o => o.salesChannel !== 'pos');
+      this.set(STORAGE_KEYS.ORDERS, [...nonPos, ...mapped]);
+      return mapped;
+    } catch {
+      return cachedPosSales;
+    }
+  }
+
+  async submitPosSaleAsync(payload: {
+    items: Array<{ productId: string; variantId?: string | null; quantity: number }>;
+    currency: PosCurrency;
+    paymentMethod: PosPaymentMethod;
+    amountTendered: number;
+    discountAmount: number;
+    discountReason?: string;
+    paymentReference?: string;
+    customerName?: string;
+    customerPhone?: string;
+    customerNotes?: string;
+    clientRequestId: string;
+  }): Promise<{ receipt: Order; idempotentReplay: boolean }> {
+    const token = await this.readIndividualStaffJwt();
+    if (!token) {
+      throw new Error(
+        'Individual Supabase Auth staff sign-in is required to process POS sales.'
+      );
+    }
+
+    const res = await fetch('/api/pos/checkout', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`
+      },
+      body: JSON.stringify({
+        items: payload.items.map(i => ({
+          productId: i.productId,
+          variantId: i.variantId || undefined,
+          quantity: i.quantity
+        })),
+        currency: payload.currency,
+        paymentMethod: payload.paymentMethod,
+        amountTendered: payload.amountTendered,
+        discountAmount: payload.discountAmount,
+        discountReason: payload.discountReason || undefined,
+        paymentReference: payload.paymentReference || undefined,
+        customerName: payload.customerName || undefined,
+        customerPhone: payload.customerPhone || undefined,
+        customerNotes: payload.customerNotes || undefined,
+        clientRequestId: payload.clientRequestId
+      })
+    });
+
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data?.success || !data?.receipt) {
+      throw new Error(data?.error || `Failed to complete POS checkout (${res.status}).`);
+    }
+
+    const mappedReceipt = this.mapOrderRow(data.receipt);
+    this.recordConfirmedOrderLocally(mappedReceipt);
+    return {
+      receipt: mappedReceipt,
+      idempotentReplay: Boolean(data.idempotentReplay)
+    };
+  }
+
+  async adjustProductStockAsync(payload: {
+    productId: string;
+    variantId?: string | null;
+    adjustmentType: 'restock' | 'adjustment' | 'damage' | 'set';
+    quantityDelta?: number | null;
+    newQuantity?: number | null;
+    expectedStock?: number | null;
+    reason: string;
+  }): Promise<{
+    productId: string;
+    variantId: string | null;
+    stockBefore: number;
+    quantityDelta: number;
+    stockAfter: number;
+    parentStockQuantity: number;
+  }> {
+    const res = await this.persistViaAdminApi<{ adjustment: any }>('adjust_stock', {
+      productId: payload.productId,
+      variantId: payload.variantId || null,
+      adjustmentType: payload.adjustmentType,
+      quantityDelta: payload.quantityDelta ?? null,
+      newQuantity: payload.newQuantity ?? null,
+      expectedStock: payload.expectedStock ?? null,
+      reason: payload.reason.trim()
+    });
+
+    const adj = res.adjustment;
+    const products = this.getProducts();
+    const updatedProducts = products.map(p => {
+      if (p.id !== payload.productId) return p;
+      const nextVariants =
+        adj.variantId && Array.isArray(p.variants)
+          ? p.variants.map(v =>
+              v.id === adj.variantId ? { ...v, stockQuantity: Number(adj.stockAfter) } : v
+            )
+          : p.variants;
+      return {
+        ...p,
+        stockQuantity: Number(adj.parentStockQuantity ?? adj.stockAfter ?? p.stockQuantity),
+        variants: nextVariants,
+        updatedAt: new Date().toISOString()
+      };
+    });
+    this.set(STORAGE_KEYS.PRODUCTS, updatedProducts);
+    return adj;
+  }
+
+  async cancelOrderAsync(orderReference: string, reason: string): Promise<Order | undefined> {
+    const res = await this.persistViaAdminApi<{ order: any }>('cancel_order', {
+      orderReference: orderReference.trim().toUpperCase(),
+      reason: reason.trim()
+    });
+
+    const orders = this.getOrders().map(o =>
+      o.orderReference === orderReference.trim().toUpperCase()
+        ? {
+            ...o,
+            orderStatus: 'Cancelled' as Order['orderStatus'],
+            cancelledAt: res.order?.cancelledAt || new Date().toISOString(),
+            cancelledBy: res.order?.cancelledBy,
+            cancelledByEmail: res.order?.cancelledByEmail,
+            cancelReason: res.order?.cancelReason || reason.trim(),
+            stockRestoredAt: res.order?.stockRestoredAt || new Date().toISOString(),
+            updatedAt: new Date().toISOString()
+          }
+        : o
+    );
+    this.set(STORAGE_KEYS.ORDERS, orders);
+    await this.syncCatalogFromSupabase().catch(() => {});
+    return orders.find(o => o.orderReference === orderReference.trim().toUpperCase());
+  }
+
+  async voidPosSaleAsync(payload: {
+    orderReference: string;
+    action: 'void' | 'refund';
+    reason: string;
+  }): Promise<Order | undefined> {
+    const token = await this.readIndividualStaffJwt();
+    if (!token) {
+      throw new Error('Individual Supabase Auth supervisor sign-in is required to void or refund a POS sale.');
+    }
+
+    const targetStatus: Order['orderStatus'] = payload.action === 'refund' ? 'Refunded' : 'Voided';
+    const res = await fetch('/api/pos/void', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`
+      },
+      body: JSON.stringify({
+        action: payload.action,
+        orderReference: payload.orderReference.trim().toUpperCase(),
+        targetStatus,
+        reason: payload.reason.trim()
+      })
+    });
+
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data?.success) {
+      throw new Error(data?.error || 'Failed to void or refund POS receipt.');
+    }
+
+    const v = data.voidedOrder;
+    const refUpper = payload.orderReference.trim().toUpperCase();
+    const orders = this.getOrders().map(o =>
+      o.orderReference === refUpper
+        ? {
+            ...o,
+            orderStatus: (v?.orderStatus || targetStatus) as Order['orderStatus'],
+            voidedAt: v?.voidedAt || new Date().toISOString(),
+            voidedBy: v?.voidedBy,
+            voidedByEmail: v?.voidedByEmail,
+            voidReason: v?.voidReason || payload.reason.trim(),
+            stockRestoredAt: v?.stockRestoredAt || new Date().toISOString(),
+            updatedAt: new Date().toISOString()
+          }
+        : o
+    );
+    this.set(STORAGE_KEYS.ORDERS, orders);
+    await this.syncCatalogFromSupabase().catch(() => {});
+    return orders.find(o => o.orderReference === refUpper);
+  }
+
+  async verifyOrderPaymentAsync(payload: {
+    orderReference: string;
+    paymentReference?: string;
+    salesChannel?: 'online' | 'pos';
+  }): Promise<Order | undefined> {
+    const refUpper = payload.orderReference.trim().toUpperCase();
+    let verifiedRow: any = null;
+
+    if (payload.salesChannel === 'pos') {
+      const token = await this.readIndividualStaffJwt();
+      if (!token) {
+        throw new Error('Individual Supabase Auth supervisor sign-in is required to verify POS payments.');
+      }
+      const res = await fetch('/api/pos/void', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`
+        },
+        body: JSON.stringify({
+          action: 'verify_payment',
+          orderReference: refUpper,
+          paymentReference: payload.paymentReference?.trim() || undefined
+        })
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json?.success) {
+        throw new Error(json?.error || 'Failed to verify POS order payment.');
+      }
+      verifiedRow = json.order;
+    } else {
+      const res = await this.persistViaAdminApi<{ order: any }>('verify_external_payment', {
+        orderReference: refUpper,
+        paymentReference: payload.paymentReference?.trim() || undefined
+      });
+      verifiedRow = res.order;
+    }
+
+    const orders = this.getOrders().map(o =>
+      o.orderReference === refUpper
+        ? {
+            ...o,
+            paymentStatus: 'Paid' as PaymentStatus,
+            orderStatus: (verifiedRow?.orderStatus || o.orderStatus) as Order['orderStatus'],
+            paymentVerifiedAt: verifiedRow?.paymentVerifiedAt || new Date().toISOString(),
+            paymentReference: payload.paymentReference?.trim() || o.paymentReference,
+            updatedAt: new Date().toISOString()
+          }
+        : o
+    );
+    this.set(STORAGE_KEYS.ORDERS, orders);
+    return orders.find(o => o.orderReference === refUpper);
   }
 
   async updateOrderStatusAsync(
@@ -1382,34 +1842,28 @@ class StoreRepository {
     status: Order['orderStatus'],
     paymentStatus?: Order['paymentStatus']
   ): Promise<Order | undefined> {
+    if (status === 'Cancelled' || status === 'Voided' || status === 'Refunded') {
+      throw new Error(
+        `Use the dedicated Cancellation or Void/Refund workflow to set '${status}' so inventory is restored atomically.`
+      );
+    }
+    if (paymentStatus === 'Paid') {
+      throw new Error(
+        'Use the dedicated Payment Verification workflow before marking an order Paid.'
+      );
+    }
+
     const orders = this.getOrders();
     const index = orders.findIndex(o => o.id === orderId || o.orderReference === orderId);
     if (index < 0) return undefined;
 
     const target = orders[index];
     if (supabase && isSupabaseConfigured) {
-      const updatePayload: Record<string, any> = { order_status: status };
-      if (paymentStatus) {
-        updatePayload.payment_status = paymentStatus;
-      }
-
-      const canDirectWrite = await this.hasVerifiedDirectSupabaseAdmin();
-      let updatedDirect = false;
-      if (canDirectWrite) {
-        const { error } = await supabase
-          .from('orders')
-          .update(updatePayload)
-          .eq('order_reference', target.orderReference);
-        if (!error) updatedDirect = true;
-      }
-
-      if (!updatedDirect) {
-        await this.persistViaAdminApi('update_order_status', {
-          orderReference: target.orderReference,
-          orderStatus: status,
-          paymentStatus
-        });
-      }
+      await this.persistViaAdminApi('update_order_status', {
+        orderReference: target.orderReference,
+        orderStatus: status,
+        paymentStatus
+      });
     }
 
     orders[index].orderStatus = status;

@@ -25,7 +25,9 @@ import {
   Monitor,
   Smartphone,
   Ban,
-  Image as ImageIcon
+  Image as ImageIcon,
+  CreditCard,
+  DollarSign
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useSettings } from '../context/SettingsContext';
@@ -48,8 +50,16 @@ import { ProductImageUploader } from '../components/ProductImageUploader';
 import { CategoryImageUploader } from '../components/CategoryImageUploader';
 import { ThemeToggleButton } from '../components/ThemeToggleButton';
 import { AIBulkProductUploader } from '../components/AIBulkProductUploader';
+import { PosCheckoutView } from '../components/PosCheckoutView';
 import { PromotionalMediaUploader } from '../components/PromotionalMediaUploader';
 import { PromotionalFlyerModal } from '../components/PromotionalFlyerModal';
+import { ProductImage } from '../components/ProductImage';
+import {
+  buildCustomerDirectory,
+  calculatePaidRevenueBreakdown,
+  formatPosAmount,
+  getEffectiveProductStock
+} from '../lib/posUtils';
 import { DEFAULT_HERO_IMAGE, handleImageError } from '../lib/imageUtils';
 import {
   inferVideoMimeType,
@@ -64,6 +74,9 @@ interface AdminDashboardPageProps {
 export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({ onBackToStore }) => {
   const { isAdmin, adminUser, logout, persistenceStatus, recheckPersistenceStatus } = useAuth();
   const isSuperAdmin = adminUser?.role === 'super_admin';
+  const isCashierOnly = adminUser?.role === 'cashier';
+  const isInventoryClerkOnly = adminUser?.role === 'inventory_clerk';
+  const canManageCatalog = !isCashierOnly && !isInventoryClerkOnly;
   const {
     settings,
     updateSettings,
@@ -77,6 +90,7 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({ onBackTo
 
   const [activeTab, setActiveTab] = useState<
     | 'overview'
+    | 'pos'
     | 'products'
     | 'ai-bulk'
     | 'categories'
@@ -87,7 +101,19 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({ onBackTo
     | 'promotions'
     | 'settings'
     | 'supabase'
-  >('overview');
+  >(() => {
+    if (adminUser?.role === 'cashier') return 'pos';
+    if (adminUser?.role === 'inventory_clerk') return 'products';
+    return 'overview';
+  });
+
+  useEffect(() => {
+    if (isCashierOnly && activeTab !== 'pos') {
+      setActiveTab('pos');
+    } else if (isInventoryClerkOnly && activeTab !== 'products') {
+      setActiveTab('products');
+    }
+  }, [isCashierOnly, isInventoryClerkOnly, activeTab]);
 
   const [orders, setOrders] = useState<Order[]>(() => store.getOrders());
   const [enquiries, setEnquiries] = useState<Enquiry[]>(() => store.getEnquiries());
@@ -128,6 +154,26 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({ onBackTo
   const [isSavingSettings, setIsSavingSettings] = useState(false);
   const [settingsError, setSettingsError] = useState<string | null>(null);
   const [adminActionError, setAdminActionError] = useState<string | null>(null);
+
+  // Live Stock Adjustment state (existing products)
+  const [stockAdjType, setStockAdjType] = useState<'restock' | 'adjustment' | 'damage' | 'set'>('restock');
+  const [stockAdjVariantId, setStockAdjVariantId] = useState<string>('');
+  const [stockAdjValue, setStockAdjValue] = useState<string>('1');
+  const [stockAdjReason, setStockAdjReason] = useState<string>('');
+  const [isAdjustingStock, setIsAdjustingStock] = useState(false);
+  const [stockAdjError, setStockAdjError] = useState<string | null>(null);
+  const [stockAdjSuccess, setStockAdjSuccess] = useState<string | null>(null);
+
+  // Audited Order Cancellation / POS Void / Refund & Payment Verification state
+  const [orderActionTarget, setOrderActionTarget] = useState<{
+    order: Order;
+    mode: 'cancel_online' | 'void_pos' | 'refund_pos';
+  } | null>(null);
+  const [orderActionReason, setOrderActionReason] = useState('');
+  const [isProcessingOrderAction, setIsProcessingOrderAction] = useState(false);
+  const [orderActionError, setOrderActionError] = useState<string | null>(null);
+  const [verifyPaymentRefInput, setVerifyPaymentRefInput] = useState('');
+  const [isVerifyingOrderPayment, setIsVerifyingOrderPayment] = useState(false);
 
   const handleTestSupabase = async () => {
     setTestingConnection(true);
@@ -173,14 +219,100 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({ onBackTo
 
   // KPIs
   const totalProducts = products.length;
-  const inStockProducts = products.filter(p => p.isAvailable && p.stockQuantity > 0).length;
-  const outOfStockProducts = products.filter(p => !p.isAvailable || p.stockQuantity <= 0).length;
+  const inStockProducts = products.filter(p => p.isAvailable && getEffectiveProductStock(p) > 0).length;
+  const outOfStockProducts = products.filter(p => !p.isAvailable || getEffectiveProductStock(p) <= 0).length;
   const totalOrders = orders.length;
   const pendingOrders = orders.filter(o => o.orderStatus === 'Pending' || o.orderStatus === 'Confirmed').length;
-  const totalRevenue = orders.reduce((sum, o) => sum + o.totalAmount, 0);
+  const revenueBreakdown = React.useMemo(() => calculatePaidRevenueBreakdown(orders), [orders]);
 
-  // Order status updater
+  const openOrderActionModal = (order: Order, mode: 'cancel_online' | 'void_pos' | 'refund_pos') => {
+    setOrderActionError(null);
+    setOrderActionReason('');
+    setOrderActionTarget({ order, mode });
+  };
+
+  const handleConfirmOrderAction = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!orderActionTarget) return;
+    const trimmedReason = orderActionReason.trim();
+    if (trimmedReason.length < 3) {
+      setOrderActionError('Please enter a reason (minimum 3 characters) before confirming.');
+      return;
+    }
+
+    setOrderActionError(null);
+    setIsProcessingOrderAction(true);
+    try {
+      let updatedOrder: Order | undefined;
+      if (orderActionTarget.mode === 'cancel_online') {
+        updatedOrder = await store.cancelOrderAsync(orderActionTarget.order.orderReference, trimmedReason);
+      } else {
+        updatedOrder = await store.voidPosSaleAsync({
+          orderReference: orderActionTarget.order.orderReference,
+          action: orderActionTarget.mode === 'refund_pos' ? 'refund' : 'void',
+          reason: trimmedReason
+        });
+      }
+
+      const nextOrders = store.getOrders();
+      setOrders(nextOrders);
+      refreshProducts();
+      await refreshAllFromSupabase().catch(() => {});
+      if (selectedOrder && selectedOrder.orderReference === orderActionTarget.order.orderReference) {
+        setSelectedOrder(updatedOrder || nextOrders.find(o => o.id === selectedOrder.id) || null);
+      }
+      setOrderActionTarget(null);
+      setOrderActionReason('');
+    } catch (err: any) {
+      setOrderActionError(err?.message || 'Unable to complete order cancellation/void in Supabase.');
+    } finally {
+      setIsProcessingOrderAction(false);
+    }
+  };
+
+  const handleVerifyOrderPayment = async (order: Order) => {
+    setAdminActionError(null);
+    setIsVerifyingOrderPayment(true);
+    try {
+      const updatedOrder = await store.verifyOrderPaymentAsync({
+        orderReference: order.orderReference,
+        paymentReference: verifyPaymentRefInput.trim() || order.paymentReference || undefined,
+        salesChannel: order.salesChannel === 'pos' ? 'pos' : 'online'
+      });
+      const nextOrders = store.getOrders();
+      setOrders(nextOrders);
+      if (selectedOrder && selectedOrder.orderReference === order.orderReference) {
+        setSelectedOrder(updatedOrder || nextOrders.find(o => o.id === order.id) || null);
+      }
+      setVerifyPaymentRefInput('');
+    } catch (err: any) {
+      setAdminActionError(err?.message || 'Unable to verify payment settlement.');
+    } finally {
+      setIsVerifyingOrderPayment(false);
+    }
+  };
+
+  // Order status updater (redirects cancellations/voids through mandatory audited flows)
   const handleUpdateOrderStatus = async (orderId: string, status: OrderStatus, paymentStatus?: PaymentStatus) => {
+    const targetOrder = orders.find(o => o.id === orderId || o.orderReference === orderId);
+    if (targetOrder && ['Cancelled', 'Voided', 'Refunded'].includes(targetOrder.orderStatus)) {
+      setAdminActionError(`Order ${targetOrder.orderReference} is ${targetOrder.orderStatus} and cannot be reopened.`);
+      return;
+    }
+
+    if (status === 'Cancelled' || status === 'Voided' || status === 'Refunded') {
+      if (targetOrder) {
+        const mode =
+          targetOrder.salesChannel === 'pos'
+            ? status === 'Refunded'
+              ? 'refund_pos'
+              : 'void_pos'
+            : 'cancel_online';
+        openOrderActionModal(targetOrder, mode);
+      }
+      return;
+    }
+
     setAdminActionError(null);
     try {
       await store.updateOrderStatusAsync(orderId, status, paymentStatus);
@@ -191,6 +323,66 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({ onBackTo
       }
     } catch (err: any) {
       setAdminActionError(err?.message || 'Unable to update order status in Supabase.');
+    }
+  };
+
+  const handleApplyLiveStockAdjustment = async () => {
+    if (!editingProduct?.id) return;
+    const trimmedReason = stockAdjReason.trim();
+    if (trimmedReason.length < 3) {
+      setStockAdjError('Please enter an audit reason (minimum 3 characters).');
+      return;
+    }
+
+    const parsedVal = parseInt(stockAdjValue, 10);
+    if (!Number.isInteger(parsedVal)) {
+      setStockAdjError('Please enter a valid whole number.');
+      return;
+    }
+
+    const hasVariants = Array.isArray(editingProduct.variants) && editingProduct.variants.length > 0;
+    const activeVariant = hasVariants
+      ? editingProduct.variants!.find(v => v.id === stockAdjVariantId) || editingProduct.variants![0]
+      : null;
+    const currentExpectedStock = activeVariant ? activeVariant.stockQuantity : editingProduct.stockQuantity;
+
+    setStockAdjError(null);
+    setStockAdjSuccess(null);
+    setIsAdjustingStock(true);
+    try {
+      const adj = await store.adjustProductStockAsync({
+        productId: editingProduct.id,
+        variantId: activeVariant?.id || null,
+        adjustmentType: stockAdjType,
+        quantityDelta: stockAdjType === 'set' ? null : parsedVal,
+        newQuantity: stockAdjType === 'set' ? parsedVal : null,
+        expectedStock: currentExpectedStock,
+        reason: trimmedReason
+      });
+
+      const refreshedProd = store.getProducts().find(p => p.id === editingProduct.id);
+      if (refreshedProd) {
+        setEditingProduct({ ...refreshedProd });
+      } else {
+        setEditingProduct(prev =>
+          prev
+            ? {
+                ...prev,
+                stockQuantity: Number(adj.parentStockQuantity ?? adj.stockAfter)
+              }
+            : null
+        );
+      }
+      refreshProducts();
+      await refreshAllFromSupabase().catch(() => {});
+      setStockAdjReason('');
+      setStockAdjSuccess(
+        `Stock updated: ${adj.stockBefore} → ${adj.stockAfter} (${adj.quantityDelta >= 0 ? `+${adj.quantityDelta}` : adj.quantityDelta}).`
+      );
+    } catch (err: any) {
+      setStockAdjError(err?.message || 'Unable to adjust live stock in Supabase.');
+    } finally {
+      setIsAdjustingStock(false);
     }
   };
 
@@ -299,28 +491,8 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({ onBackTo
     return true;
   });
 
-  // Unique customers list from orders
-  const customerList = React.useMemo(() => {
-    const map = new Map<string, { name: string; phone: string; email?: string; location: string; totalSpent: number; orderCount: number }>();
-    for (const o of orders) {
-      const key = o.customerPhone.trim();
-      if (!map.has(key)) {
-        map.set(key, {
-          name: o.customerName,
-          phone: o.customerPhone,
-          email: o.customerEmail,
-          location: o.deliveryLocation,
-          totalSpent: o.totalAmount,
-          orderCount: 1
-        });
-      } else {
-        const existing = map.get(key)!;
-        existing.totalSpent += o.totalAmount;
-        existing.orderCount += 1;
-      }
-    }
-    return Array.from(map.values());
-  }, [orders]);
+  // Unique customers directory (never merges anonymous walk-ins; sums only paid, non-cancelled orders per currency)
+  const customerList = React.useMemo(() => buildCustomerDirectory(orders), [orders]);
 
   const promo = normalizePromoCampaign(settingsForm.promoCampaign);
   const updatePromoPatch = (patch: Partial<typeof promo>) => {
@@ -544,13 +716,14 @@ $$;
 --   insert into public.admin_profiles (user_id, role) values ('<AUTH-USER-UUID>', 'super_admin')
 --   on conflict (user_id) do update set role = excluded.role;`;
 
-  const navTabs: {
+  const allNavTabs: {
     id: typeof activeTab;
     label: string;
     icon: React.ComponentType<{ className?: string }>;
     count?: number | string;
   }[] = [
     { id: 'overview', label: 'Overview', icon: LayoutDashboard },
+    { id: 'pos', label: 'POS & Sales', icon: CreditCard, count: 'POS' },
     { id: 'products', label: 'Products', icon: Package, count: products.length },
     { id: 'ai-bulk', label: 'AI Bulk Upload', icon: Sparkles, count: 'AI' },
     { id: 'categories', label: 'Categories', icon: Layers, count: categories.length },
@@ -562,6 +735,12 @@ $$;
     { id: 'settings', label: 'Business Settings', icon: Settings },
     { id: 'supabase', label: 'Supabase SQL', icon: Database }
   ];
+
+  const navTabs = isCashierOnly
+    ? allNavTabs.filter(t => t.id === 'pos')
+    : isInventoryClerkOnly
+      ? allNavTabs.filter(t => t.id === 'products')
+      : allNavTabs;
 
   const inputClass =
     'w-full px-4 py-2 bg-[#FAF8F4] dark:bg-[#1A1227] border border-[#E4DDD0] dark:border-[#34244C] rounded-xl text-xs text-[#211B25] dark:text-[#F3EFEA] placeholder-[#9B91A1] dark:placeholder-[#6D5D82] focus:outline-none focus:border-[#8B42C9] dark:focus:border-[#A855F7]';
@@ -705,12 +884,21 @@ $$;
                 </div>
 
                 <div className="p-5 rounded-2xl bg-white dark:bg-[#120D1B] border border-[#E4DDD0] dark:border-[#261B36] space-y-1 shadow-xs dark:shadow-none">
-                  <span className="text-xs text-[#746B78] dark:text-[#9C8EB2]">Total Sales Volume</span>
+                  <span className="text-xs text-[#746B78] dark:text-[#9C8EB2]">Paid Revenue</span>
                   <p className="text-2xl font-serif font-bold text-[#9E751C] dark:text-[#F5D061] tabular-nums">
-                    {settings.currency}
-                    {totalRevenue.toFixed(2)}
+                    {formatPosAmount(revenueBreakdown.usdPaidTotal, 'USD')}
                   </p>
-                  <p className="text-[11px] text-[#746B78] dark:text-[#9C8EB2]">Monrovia retail orders</p>
+                  {revenueBreakdown.lrdPaidTotal > 0 && (
+                    <p className="text-[11px] font-semibold text-[#8B42C9] dark:text-[#C084FC] tabular-nums">
+                      + {formatPosAmount(revenueBreakdown.lrdPaidTotal, 'LRD')}
+                      {revenueBreakdown.combinedUsdEquivalent > revenueBreakdown.usdPaidTotal
+                        ? ` (≈ ${formatPosAmount(revenueBreakdown.combinedUsdEquivalent, 'USD')} eq.)`
+                        : ''}
+                    </p>
+                  )}
+                  <p className="text-[11px] text-[#746B78] dark:text-[#9C8EB2]">
+                    {revenueBreakdown.paidOrderCount} paid • {revenueBreakdown.pendingVerificationCount} unpaid/pending
+                  </p>
                 </div>
 
                 <div className="p-5 rounded-2xl bg-white dark:bg-[#120D1B] border border-[#E4DDD0] dark:border-[#261B36] space-y-1 shadow-xs dark:shadow-none">
@@ -751,13 +939,27 @@ $$;
                           onClick={() => setSelectedOrder(o)}
                           className="hover:bg-[#FAF8F4] dark:hover:bg-[#1A1227] cursor-pointer"
                         >
-                          <td className="py-3 font-mono font-semibold text-[#9E751C] dark:text-[#F5D061]">{o.orderReference}</td>
+                          <td className="py-3 font-mono font-semibold text-[#9E751C] dark:text-[#F5D061]">
+                            <div className="flex items-center gap-1.5">
+                              <span>{o.orderReference}</span>
+                              {o.salesChannel === 'pos' && (
+                                <span className="px-1.5 py-0.5 rounded bg-purple-100 dark:bg-[#2A1B45] text-[#8B42C9] dark:text-[#C084FC] text-[9px] font-sans font-bold uppercase">
+                                  POS
+                                </span>
+                              )}
+                            </div>
+                          </td>
                           <td className="py-3 text-[#211B25] dark:text-[#F3EFEA]">{o.customerName}</td>
                           <td className="py-3 text-[#524858] dark:text-[#C5B9D8]">{o.deliveryLocation}</td>
-                          <td className="py-3 text-[#524858] dark:text-[#C5B9D8]">{o.deliveryMethod}</td>
+                          <td className="py-3 text-[#524858] dark:text-[#C5B9D8]">
+                            {o.salesChannel === 'pos' && o.paymentMethod
+                              ? `${o.deliveryMethod} · ${o.paymentMethod}`
+                              : o.deliveryMethod}
+                          </td>
                           <td className="py-3 font-semibold text-[#211B25] dark:text-[#F3EFEA] tabular-nums">
-                            {o.currency}
-                            {o.totalAmount.toFixed(2)}
+                            {o.currency === 'LRD'
+                              ? formatPosAmount(o.totalAmount, 'LRD')
+                              : `${o.currency}${o.totalAmount.toFixed(2)}`}
                           </td>
                           <td className="py-3">
                             <span className="px-2 py-0.5 rounded-full bg-[#F2EBDD] dark:bg-[#201533] text-[#9E751C] dark:text-[#F5D061] text-[10px] font-semibold border border-[#E4DDD0] dark:border-[#3A2954]">
@@ -773,6 +975,14 @@ $$;
             </div>
           )}
 
+          {/* TAB: PHYSICAL POS & SALES */}
+          {activeTab === 'pos' && (
+            <PosCheckoutView
+              onOpenSettingsTab={isSuperAdmin ? () => setActiveTab('settings') : undefined}
+              onOrderCompleted={refreshAllData}
+            />
+          )}
+
           {/* TAB 2: PRODUCTS */}
           {activeTab === 'products' && (
             <div className="space-y-6">
@@ -783,43 +993,51 @@ $$;
                     Add, edit, change prices, and adjust stock for your Monrovia store catalogue.
                   </p>
                 </div>
-                <div className="flex items-center gap-2.5">
-                  <button
-                    onClick={() => setActiveTab('ai-bulk')}
-                    className="px-4 py-2.5 rounded-xl bg-white dark:bg-[#1A1227] text-[#8B42C9] dark:text-[#F5D061] border border-[#E4DDD0] dark:border-[#34244C] font-semibold text-xs flex items-center gap-1.5 hover:bg-[#F2EBDD] dark:hover:bg-[#251A38] transition-colors cursor-pointer"
-                  >
-                    <Sparkles className="w-4 h-4" />
-                    <span>AI Bulk Upload</span>
-                  </button>
-                  <button
-                    onClick={() => {
-                      setProductSaveError(null);
-                      setEditingProduct({
-                        id: '',
-                        name: '',
-                        slug: '',
-                        description: '',
-                        price: 25.0,
-                        currency: 'USD',
-                        categoryId: categories[0]?.id || '',
-                        sku: `NVL-${Math.floor(100 + Math.random() * 900)}`,
-                        stockQuantity: 20,
-                        isAvailable: true,
-                        isFeatured: false,
-                        isNewArrival: true,
-                        isBestSeller: false,
-                        images: ['/images/products/avalon_eclat.jpg'],
-                        createdAt: new Date().toISOString(),
-                        updatedAt: new Date().toISOString()
-                      });
-                      setIsProductModalOpen(true);
-                    }}
-                    className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-[#8B42C9] to-[#C99A35] dark:from-[#A855F7] dark:to-[#CA8A04] text-white dark:text-[#0A0710] font-semibold text-xs flex items-center gap-1.5 shadow-md cursor-pointer"
-                  >
-                    <Plus className="w-4 h-4" />
-                    <span>Add New Product</span>
-                  </button>
-                </div>
+                {canManageCatalog && (
+                  <div className="flex items-center gap-2.5">
+                    <button
+                      onClick={() => setActiveTab('ai-bulk')}
+                      className="px-4 py-2.5 rounded-xl bg-white dark:bg-[#1A1227] text-[#8B42C9] dark:text-[#F5D061] border border-[#E4DDD0] dark:border-[#34244C] font-semibold text-xs flex items-center gap-1.5 hover:bg-[#F2EBDD] dark:hover:bg-[#251A38] transition-colors cursor-pointer"
+                    >
+                      <Sparkles className="w-4 h-4" />
+                      <span>AI Bulk Upload</span>
+                    </button>
+                    <button
+                      onClick={() => {
+                        setProductSaveError(null);
+                        setStockAdjError(null);
+                        setStockAdjSuccess(null);
+                        setStockAdjVariantId('');
+                        setStockAdjReason('');
+                        setStockAdjValue('1');
+                        setEditingProduct({
+                          id: '',
+                          name: '',
+                          slug: '',
+                          description: '',
+                          price: 25.0,
+                          currency: 'USD',
+                          categoryId: categories[0]?.id || '',
+                          sku: `NVL-${Math.floor(100 + Math.random() * 900)}`,
+                          barcode: '',
+                          stockQuantity: 20,
+                          isAvailable: true,
+                          isFeatured: false,
+                          isNewArrival: true,
+                          isBestSeller: false,
+                          images: ['/images/products/avalon_eclat.jpg'],
+                          createdAt: new Date().toISOString(),
+                          updatedAt: new Date().toISOString()
+                        });
+                        setIsProductModalOpen(true);
+                      }}
+                      className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-[#8B42C9] to-[#C99A35] dark:from-[#A855F7] dark:to-[#CA8A04] text-white dark:text-[#0A0710] font-semibold text-xs flex items-center gap-1.5 shadow-md cursor-pointer"
+                    >
+                      <Plus className="w-4 h-4" />
+                      <span>Add New Product</span>
+                    </button>
+                  </div>
+                )}
               </div>
 
               <div className="bg-white dark:bg-[#120D1B] rounded-2xl border border-[#E4DDD0] dark:border-[#261B36] overflow-hidden shadow-xs dark:shadow-none">
@@ -838,16 +1056,15 @@ $$;
                     <tbody className="divide-y divide-[#E4DDD0] dark:divide-[#241933]">
                       {products.map(p => {
                         const cat = categories.find(c => c.id === p.categoryId);
+                        const effectiveStock = getEffectiveProductStock(p);
                         return (
                           <tr key={p.id} className="hover:bg-[#FAF8F4] dark:hover:bg-[#1A1227]">
                             <td className="p-4 flex items-center gap-3">
                               <div className="w-10 h-10 rounded-lg bg-[#F2EBDD] dark:bg-[#221735] overflow-hidden shrink-0 border border-[#E4DDD0] dark:border-[#34244C]">
-                                <div className="product-image-container !p-0.5 w-full h-full">
-                                  <img
+                                <div className="product-image-container w-full h-full">
+                                  <ProductImage
                                     src={p.images[0]}
                                     alt={p.name}
-                                    referrerPolicy="no-referrer"
-                                    onError={handleImageError}
                                   />
                                 </div>
                               </div>
@@ -855,6 +1072,7 @@ $$;
                                 <p className="font-semibold text-[#211B25] dark:text-[#F3EFEA]">{p.name}</p>
                                 <p className="text-[11px] text-[#746B78] dark:text-[#8C829B]">
                                   SKU: {p.sku}
+                                  {p.barcode ? ` • Barcode: ${p.barcode}` : ''}
                                   {p.brand ? ` • ${p.brand}` : ''}
                                 </p>
                               </div>
@@ -867,14 +1085,14 @@ $$;
                             <td className="p-4">
                               <span
                                 className={`px-2 py-0.5 rounded text-[11px] font-medium ${
-                                  p.stockQuantity > 5
+                                  effectiveStock > 5
                                     ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
-                                    : p.stockQuantity > 0
+                                    : effectiveStock > 0
                                       ? 'bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300'
                                       : 'bg-red-50 dark:bg-red-950/60 text-red-700 dark:text-red-300'
                                 }`}
                               >
-                                {p.stockQuantity} in stock
+                                {effectiveStock} in stock
                               </span>
                             </td>
                             <td className="p-4 space-x-1">
@@ -898,21 +1116,29 @@ $$;
                               <button
                                 onClick={() => {
                                   setProductSaveError(null);
+                                  setStockAdjError(null);
+                                  setStockAdjSuccess(null);
+                                  setStockAdjType('restock');
+                                  setStockAdjValue('1');
+                                  setStockAdjReason('');
+                                  setStockAdjVariantId(p.variants?.[0]?.id || '');
                                   setEditingProduct({ ...p });
                                   setIsProductModalOpen(true);
                                 }}
                                 className="p-1.5 text-[#524858] dark:text-[#C5B9D8] hover:text-[#8B42C9] dark:hover:text-[#F5D061] rounded hover:bg-[#F2EBDD] dark:hover:bg-[#251A38] cursor-pointer"
-                                title="Edit Product"
+                                title={canManageCatalog ? 'Edit Product & Adjust Stock' : 'Inspect & Adjust Live Stock'}
                               >
                                 <Edit className="w-3.5 h-3.5" />
                               </button>
-                              <button
-                                onClick={() => handleDeleteProduct(p.id)}
-                                className="p-1.5 text-[#746B78] dark:text-[#8C829B] hover:text-red-600 dark:hover:text-red-400 rounded hover:bg-[#F2EBDD] dark:hover:bg-[#251A38] cursor-pointer"
-                                title="Delete Product"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
+                              {canManageCatalog && (
+                                <button
+                                  onClick={() => handleDeleteProduct(p.id)}
+                                  className="p-1.5 text-[#746B78] dark:text-[#8C829B] hover:text-red-600 dark:hover:text-red-400 rounded hover:bg-[#F2EBDD] dark:hover:bg-[#251A38] cursor-pointer"
+                                  title="Delete Product"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              )}
                             </td>
                           </tr>
                         );
@@ -1045,6 +1271,8 @@ $$;
                   <option value="Out for Delivery">Out for Delivery</option>
                   <option value="Completed">Completed</option>
                   <option value="Cancelled">Cancelled</option>
+                  <option value="Voided">Voided</option>
+                  <option value="Refunded">Refunded</option>
                 </select>
               </div>
 
@@ -1058,53 +1286,93 @@ $$;
                         <th className="p-4">Customer & Phone</th>
                         <th className="p-4">Destination</th>
                         <th className="p-4">Items</th>
-                        <th className="p-4">Total</th>
+                        <th className="p-4">Total & Payment</th>
                         <th className="p-4">Status</th>
                         <th className="p-4 text-right">Details</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[#E4DDD0] dark:divide-[#241933]">
-                      {filteredOrders.map(o => (
-                        <tr key={o.id} className="hover:bg-[#FAF8F4] dark:hover:bg-[#1A1227]">
-                          <td className="p-4 font-mono font-bold text-[#9E751C] dark:text-[#F5D061]">{o.orderReference}</td>
-                          <td className="p-4">
-                            <p className="font-semibold text-[#211B25] dark:text-[#F3EFEA]">{o.customerName}</p>
-                            <p className="text-[11px] text-[#8B42C9] dark:text-[#A855F7]">{o.customerPhone}</p>
-                          </td>
-                          <td className="p-4 text-[#524858] dark:text-[#C5B9D8]">
-                            <p>{o.deliveryLocation}</p>
-                            <p className="text-[10px] text-[#746B78] dark:text-[#8C829B]">{o.deliveryMethod}</p>
-                          </td>
-                          <td className="p-4 text-[#524858] dark:text-[#C5B9D8]">{o.items.length} items</td>
-                          <td className="p-4 font-semibold text-[#9E751C] dark:text-[#F5D061] tabular-nums">
-                            {o.currency}
-                            {o.totalAmount.toFixed(2)}
-                          </td>
-                          <td className="p-4">
-                            <select
-                              value={o.orderStatus}
-                              onChange={e => handleUpdateOrderStatus(o.id, e.target.value as OrderStatus)}
-                              className="bg-[#FAF8F4] dark:bg-[#1A1227] border border-[#E4DDD0] dark:border-[#3A2854] text-[11px] text-[#9E751C] dark:text-[#F5D061] px-2 py-1 rounded-lg focus:outline-none cursor-pointer"
-                            >
-                              <option value="Pending">Pending</option>
-                              <option value="Confirmed">Confirmed</option>
-                              <option value="Processing">Processing</option>
-                              <option value="Ready for Pickup">Ready for Pickup</option>
-                              <option value="Out for Delivery">Out for Delivery</option>
-                              <option value="Completed">Completed</option>
-                              <option value="Cancelled">Cancelled</option>
-                            </select>
-                          </td>
-                          <td className="p-4 text-right">
-                            <button
-                              onClick={() => setSelectedOrder(o)}
-                              className="px-3 py-1 rounded-lg bg-[#F2EBDD] dark:bg-[#221637] text-xs text-[#211B25] dark:text-[#E2D4B7] hover:opacity-90 cursor-pointer"
-                            >
-                              View
-                            </button>
-                          </td>
-                        </tr>
-                      ))}
+                      {filteredOrders.map(o => {
+                        const isTerminal = ['Cancelled', 'Voided', 'Refunded'].includes(o.orderStatus);
+                        return (
+                          <tr key={o.id} className="hover:bg-[#FAF8F4] dark:hover:bg-[#1A1227]">
+                            <td className="p-4 font-mono font-bold text-[#9E751C] dark:text-[#F5D061]">
+                              <div className="flex items-center gap-1.5">
+                                <span className={isTerminal ? 'line-through opacity-65' : ''}>{o.orderReference}</span>
+                                {o.salesChannel === 'pos' && (
+                                  <span className="px-1.5 py-0.5 rounded bg-purple-100 dark:bg-[#2A1B45] text-[#8B42C9] dark:text-[#C084FC] text-[9px] font-sans font-bold uppercase">
+                                    POS
+                                  </span>
+                                )}
+                              </div>
+                            </td>
+                            <td className="p-4">
+                              <p className="font-semibold text-[#211B25] dark:text-[#F3EFEA]">{o.customerName}</p>
+                              <p className="text-[11px] text-[#8B42C9] dark:text-[#A855F7]">
+                                {o.customerPhone || (o.salesChannel === 'pos' ? 'Walk-In POS' : '')}
+                              </p>
+                            </td>
+                            <td className="p-4 text-[#524858] dark:text-[#C5B9D8]">
+                              <p>{o.deliveryLocation}</p>
+                              <p className="text-[10px] text-[#746B78] dark:text-[#8C829B]">
+                                {o.deliveryMethod}
+                                {o.paymentMethod ? ` · ${o.paymentMethod}` : ''}
+                              </p>
+                            </td>
+                            <td className="p-4 text-[#524858] dark:text-[#C5B9D8]">{o.items.length} items</td>
+                            <td className="p-4">
+                              <p className="font-semibold text-[#9E751C] dark:text-[#F5D061] tabular-nums">
+                                {o.currency === 'LRD'
+                                  ? formatPosAmount(o.totalAmount, 'LRD')
+                                  : `${o.currency}${o.totalAmount.toFixed(2)}`}
+                              </p>
+                              <span
+                                className={`inline-block mt-0.5 px-1.5 py-0.5 rounded text-[9px] font-semibold ${
+                                  o.paymentStatus === 'Paid'
+                                    ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
+                                    : 'bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300'
+                                }`}
+                              >
+                                {o.paymentStatus}
+                              </span>
+                            </td>
+                            <td className="p-4">
+                              {isTerminal ? (
+                                <span className="inline-block px-2.5 py-1 rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-300 dark:border-red-800/50 text-[11px] font-semibold text-red-700 dark:text-red-300">
+                                  {o.orderStatus}
+                                </span>
+                              ) : (
+                                <select
+                                  value={o.orderStatus}
+                                  onChange={e => handleUpdateOrderStatus(o.id, e.target.value as OrderStatus)}
+                                  className="bg-[#FAF8F4] dark:bg-[#1A1227] border border-[#E4DDD0] dark:border-[#3A2854] text-[11px] text-[#9E751C] dark:text-[#F5D061] px-2 py-1 rounded-lg focus:outline-none cursor-pointer"
+                                >
+                                  <option value="Pending">Pending</option>
+                                  <option value="Confirmed">Confirmed</option>
+                                  <option value="Processing">Processing</option>
+                                  <option value="Ready for Pickup">Ready for Pickup</option>
+                                  <option value="Out for Delivery">Out for Delivery</option>
+                                  <option value="Completed">Completed</option>
+                                  <option value="Cancelled">
+                                    {o.salesChannel === 'pos' ? 'Void Sale (Reason Required)...' : 'Cancel & Restore Stock...'}
+                                  </option>
+                                </select>
+                              )}
+                            </td>
+                            <td className="p-4 text-right">
+                              <button
+                                onClick={() => {
+                                  setVerifyPaymentRefInput(o.paymentReference || '');
+                                  setSelectedOrder(o);
+                                }}
+                                className="px-3 py-1 rounded-lg bg-[#F2EBDD] dark:bg-[#221637] text-xs text-[#211B25] dark:text-[#E2D4B7] hover:opacity-90 cursor-pointer"
+                              >
+                                View
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
@@ -1118,7 +1386,7 @@ $$;
               <div>
                 <h1 className="text-2xl font-serif font-bold text-[#211B25] dark:text-[#F3EFEA]">Customer Directory</h1>
                 <p className="text-xs text-[#746B78] dark:text-[#9C8EB2]">
-                  Customer records collected through orders in Monrovia.
+                  Verified customer records from Monrovia orders (walk-in counter tickets without contact details are excluded).
                 </p>
               </div>
 
@@ -1129,20 +1397,31 @@ $$;
                       <th className="p-4">Customer Name</th>
                       <th className="p-4">Phone Number</th>
                       <th className="p-4">Primary Delivery Area</th>
-                      <th className="p-4">Orders Placed</th>
-                      <th className="p-4 text-right">Total Spent</th>
+                      <th className="p-4">Orders</th>
+                      <th className="p-4 text-right">Paid Spend (USD / LRD)</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#E4DDD0] dark:divide-[#241933]">
-                    {customerList.map((c, i) => (
-                      <tr key={i} className="hover:bg-[#FAF8F4] dark:hover:bg-[#1A1227]">
-                        <td className="p-4 font-semibold text-[#211B25] dark:text-[#F3EFEA]">{c.name}</td>
+                    {customerList.map(c => (
+                      <tr key={c.key} className="hover:bg-[#FAF8F4] dark:hover:bg-[#1A1227]">
+                        <td className="p-4">
+                          <p className="font-semibold text-[#211B25] dark:text-[#F3EFEA]">{c.name}</p>
+                          {c.email && <p className="text-[10px] text-[#746B78] dark:text-[#8C829B]">{c.email}</p>}
+                        </td>
                         <td className="p-4 text-[#9E751C] dark:text-[#F5D061]">{c.phone}</td>
                         <td className="p-4 text-[#524858] dark:text-[#C5B9D8]">{c.location}</td>
-                        <td className="p-4 text-[#524858] dark:text-[#C5B9D8]">{c.orderCount}</td>
+                        <td className="p-4 text-[#524858] dark:text-[#C5B9D8]">
+                          {c.paidOrderCount} paid / {c.orderCount} total
+                        </td>
                         <td className="p-4 text-right font-serif font-bold text-[#9E751C] dark:text-[#F5D061] tabular-nums">
-                          {settings.currency}
-                          {c.totalSpent.toFixed(2)}
+                          {c.usdSpent > 0 || c.lrdSpent === 0 ? (
+                            <div>{formatPosAmount(c.usdSpent, 'USD')}</div>
+                          ) : null}
+                          {c.lrdSpent > 0 && (
+                            <div className="text-[11px] font-sans text-[#8B42C9] dark:text-[#C084FC]">
+                              {formatPosAmount(c.lrdSpent, 'LRD')}
+                            </div>
+                          )}
                         </td>
                       </tr>
                     ))}
@@ -1299,14 +1578,238 @@ $$;
                   />
                 </div>
 
-                <div className="space-y-1.5">
-                  <label className="text-xs font-semibold text-[#524858] dark:text-[#C5B9D8]">Brand Introduction Copy</label>
-                  <textarea
-                    rows={3}
-                    value={settingsForm.brandIntro}
-                    onChange={e => setSettingsForm({ ...settingsForm, brandIntro: e.target.value })}
-                    className={inputClass}
-                  />
+                {/* Hero Text Alignment */}
+                <div className="space-y-2">
+                  <label className="text-xs font-semibold text-[#524858] dark:text-[#C5B9D8]">
+                    Hero Text Alignment
+                  </label>
+                  <div className="grid grid-cols-2 gap-2.5">
+                    {([
+                      { value: 'left', label: 'Left Aligned', hint: 'Leaves hero products & model clearly visible on the right' },
+                      { value: 'center', label: 'Centered', hint: 'Centers hero text across the banner' }
+                    ] as const).map(opt => {
+                      const active = (settingsForm.heroTextAlignment || 'left') === opt.value;
+                      return (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          onClick={() => setSettingsForm({ ...settingsForm, heroTextAlignment: opt.value })}
+                          className={`p-3 rounded-xl border text-left transition-colors cursor-pointer ${
+                            active
+                              ? 'bg-[#8B42C9]/10 dark:bg-[#25183B] border-[#8B42C9] dark:border-[#A855F7] text-[#8B42C9] dark:text-[#F5D061]'
+                              : 'bg-[#FAF8F4] dark:bg-[#1A1227] border-[#E4DDD0] dark:border-[#34244C] text-[#524858] dark:text-[#9C8EB2]'
+                          }`}
+                        >
+                          <p className="text-xs font-semibold">{opt.label}</p>
+                          <p className="text-[11px] opacity-80 mt-0.5">{opt.hint}</p>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Explore our Shop Section Configuration */}
+                <div className="space-y-3 pt-4 border-t border-[#E4DDD0] dark:border-[#241933]">
+                  <div>
+                    <h2 className="text-sm font-semibold text-[#211B25] dark:text-[#F3EFEA]">
+                      Homepage Product Showcase (Explore our Shop)
+                    </h2>
+                    <p className="text-[11px] text-[#746B78] dark:text-[#9C8EB2]">
+                      Customize the main homepage shop grid heading and how many products are displayed.
+                    </p>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="space-y-1.5">
+                      <label className="text-xs font-semibold text-[#524858] dark:text-[#C5B9D8]">Section Label</label>
+                      <input
+                        type="text"
+                        value={settingsForm.exploreShopEyebrow ?? 'Shop the Collection'}
+                        onChange={e => setSettingsForm({ ...settingsForm, exploreShopEyebrow: e.target.value })}
+                        placeholder="Shop the Collection"
+                        className={inputClass}
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <label className="text-xs font-semibold text-[#524858] dark:text-[#C5B9D8]">Section Heading</label>
+                      <input
+                        type="text"
+                        value={settingsForm.exploreShopTitle ?? 'Explore our Shop'}
+                        onChange={e => setSettingsForm({ ...settingsForm, exploreShopTitle: e.target.value })}
+                        placeholder="Explore our Shop"
+                        className={inputClass}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-semibold text-[#524858] dark:text-[#C5B9D8]">
+                      Number of Shop Products Displayed on Homepage
+                    </label>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {[8, 12, 16, 20, 24].map(count => {
+                        const active = (settingsForm.exploreShopCount ?? 12) === count;
+                        return (
+                          <button
+                            key={count}
+                            type="button"
+                            onClick={() => setSettingsForm({ ...settingsForm, exploreShopCount: count })}
+                            className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
+                              active
+                                ? 'bg-[#8B42C9] dark:bg-[#F5D061] text-white dark:text-[#0A0710] border-transparent'
+                                : 'bg-[#FAF8F4] dark:bg-[#1A1227] border-[#E4DDD0] dark:border-[#34244C] text-[#524858] dark:text-[#C5B9D8]'
+                            }`}
+                          >
+                            {count} products
+                          </button>
+                        );
+                      })}
+                      <input
+                        type="number"
+                        min={4}
+                        max={48}
+                        value={settingsForm.exploreShopCount ?? 12}
+                        onChange={e => {
+                          const parsed = Math.max(4, Math.min(48, Number.parseInt(e.target.value || '12', 10) || 12));
+                          setSettingsForm({ ...settingsForm, exploreShopCount: parsed });
+                        }}
+                        className="w-20 px-3 py-1.5 rounded-lg bg-[#FAF8F4] dark:bg-[#1A1227] border border-[#E4DDD0] dark:border-[#34244C] text-xs font-semibold text-[#211B25] dark:text-[#F3EFEA]"
+                        aria-label="Custom product count"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                {/* Homepage Section Visibility Controls */}
+                <div className="space-y-3 pt-4 border-t border-[#E4DDD0] dark:border-[#241933]">
+                  <div>
+                    <h2 className="text-sm font-semibold text-[#211B25] dark:text-[#F3EFEA]">
+                      Optional Homepage Sections
+                    </h2>
+                    <p className="text-[11px] text-[#746B78] dark:text-[#9C8EB2]">
+                      Both sections are hidden by default to prioritize shop products. Turn them back on anytime.
+                    </p>
+                  </div>
+
+                  <div className="space-y-2.5">
+                    <label className="flex items-start gap-2.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={settingsForm.showBrandIntroSection === true}
+                        onChange={e => setSettingsForm({ ...settingsForm, showBrandIntroSection: e.target.checked })}
+                        className="mt-0.5 rounded bg-[#FAF8F4] dark:bg-[#1A1227] border-[#E4DDD0] dark:border-[#34244C] text-[#8B42C9] dark:text-[#A855F7]"
+                      />
+                      <span className="text-xs text-[#524858] dark:text-[#C5B9D8]">
+                        <strong className="text-[#211B25] dark:text-[#F3EFEA]">Show "Thoughtfully Curated" section</strong>{' '}
+                        (Brand Introduction &amp; Discover Our Story button)
+                      </span>
+                    </label>
+
+                    <label className="flex items-start gap-2.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={settingsForm.showCustomerFavouritesSection === true}
+                        onChange={e => setSettingsForm({ ...settingsForm, showCustomerFavouritesSection: e.target.checked })}
+                        className="mt-0.5 rounded bg-[#FAF8F4] dark:bg-[#1A1227] border-[#E4DDD0] dark:border-[#34244C] text-[#8B42C9] dark:text-[#A855F7]"
+                      />
+                      <span className="text-xs text-[#524858] dark:text-[#C5B9D8]">
+                        <strong className="text-[#211B25] dark:text-[#F3EFEA]">Show "Customer Favourites" section</strong>{' '}
+                        (Best Sellers showcase row)
+                      </span>
+                    </label>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-semibold text-[#524858] dark:text-[#C5B9D8]">
+                      Brand Introduction Copy {settingsForm.showBrandIntroSection ? '' : '(Shown when section is enabled)'}
+                    </label>
+                    <textarea
+                      rows={3}
+                      value={settingsForm.brandIntro}
+                      onChange={e => setSettingsForm({ ...settingsForm, brandIntro: e.target.value })}
+                      className={inputClass}
+                    />
+                  </div>
+                </div>
+
+                {/* Product Display Typography & Image Framing */}
+                <div className="space-y-3 pt-4 border-t border-[#E4DDD0] dark:border-[#241933]">
+                  <div>
+                    <h2 className="text-sm font-semibold text-[#211B25] dark:text-[#F3EFEA]">
+                      Product Display Font &amp; Image Framing
+                    </h2>
+                    <p className="text-[11px] text-[#746B78] dark:text-[#9C8EB2]">
+                      Control the font style used on product cards and product details, plus how product images fill their frames.
+                    </p>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="space-y-1.5">
+                      <label className="text-xs font-semibold text-[#524858] dark:text-[#C5B9D8]">
+                        Product Display Font
+                      </label>
+                      <select
+                        value={settingsForm.productDisplayFont || 'jakarta'}
+                        onChange={e =>
+                          setSettingsForm({
+                            ...settingsForm,
+                            productDisplayFont: e.target.value as 'jakarta' | 'dm-sans' | 'manrope' | 'outfit'
+                          })
+                        }
+                        className={inputClass}
+                      >
+                        <option value="jakarta">Plus Jakarta Sans (Clean &amp; High Visibility)</option>
+                        <option value="dm-sans">DM Sans (Modern Geometric)</option>
+                        <option value="manrope">Manrope (Crisp Retail Sans)</option>
+                        <option value="outfit">Outfit (Bold Contemporary)</option>
+                      </select>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <label className="text-xs font-semibold text-[#524858] dark:text-[#C5B9D8]">
+                        Product Image Framing
+                      </label>
+                      <select
+                        value={settingsForm.productImageFit || 'smart'}
+                        onChange={e =>
+                          setSettingsForm({
+                            ...settingsForm,
+                            productImageFit: e.target.value as 'smart' | 'contain' | 'cover'
+                          })
+                        }
+                        className={inputClass}
+                      >
+                        <option value="smart">Full Product View — No Crop, Seamless Fill (Recommended)</option>
+                        <option value="contain">Full Product View — Clean Solid Backdrop</option>
+                        <option value="cover">Zoomed Cover — Fill &amp; Crop Edges</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  {/* Live Typography Preview */}
+                  <div
+                    className={`p-3.5 rounded-xl bg-[#FAF8F4] dark:bg-[#1A1227] border border-[#E4DDD0] dark:border-[#34244C] flex items-center justify-between gap-4 ${
+                      settingsForm.productDisplayFont === 'dm-sans'
+                        ? 'font-preview-dm-sans'
+                        : settingsForm.productDisplayFont === 'manrope'
+                          ? 'font-preview-manrope'
+                          : settingsForm.productDisplayFont === 'outfit'
+                            ? 'font-preview-outfit'
+                            : 'font-preview-jakarta'
+                    }`}
+                  >
+                    <div>
+                      <p className="text-[11px] uppercase tracking-wider font-semibold text-[#5F5566] dark:text-[#C5B9D8]">
+                        Skincare · In stock
+                      </p>
+                      <p className="text-base font-bold text-[#1A1420] dark:text-[#FFFFFF] leading-snug">
+                        Avalon Éclat Eau de Parfum
+                      </p>
+                    </div>
+                    <span className="text-lg font-extrabold text-[#8A5F0E] dark:text-[#F5D061] tabular-nums shrink-0">
+                      {settingsForm.currency || '$'}65.00
+                    </span>
+                  </div>
                 </div>
 
                 <div className="space-y-1.5 pt-3 border-t border-[#E4DDD0] dark:border-[#241933]">
@@ -1333,7 +1836,7 @@ $$;
                   <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-700/60 text-amber-900 dark:text-amber-200 text-xs flex items-start gap-2">
                     <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
                     <span>
-                      Your account role is <strong>admin</strong>. Only <strong>super_admin</strong> accounts can publish changes to global homepage content and site settings.
+                      Your account role is <strong>{adminUser?.role || 'staff'}</strong>. Only <strong>super_admin</strong> accounts can publish changes to global homepage content and site settings.
                     </span>
                   </div>
                 )}
@@ -1728,7 +2231,7 @@ $$;
                   <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-700/60 text-amber-900 dark:text-amber-200 text-xs flex items-start gap-2">
                     <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
                     <span>
-                      Your account role is <strong>admin</strong>. Only <strong>super_admin</strong> accounts can publish changes to website loading promotional settings.
+                      Your account role is <strong>{adminUser?.role || 'staff'}</strong>. Only <strong>super_admin</strong> accounts can publish changes to website loading promotional settings.
                     </span>
                   </div>
                 )}
@@ -1867,11 +2370,75 @@ $$;
                   </div>
                 </div>
 
+                {/* POS Dual-Currency Exchange Rate Configuration */}
+                <div className="pt-3 border-t border-[#E4DDD0] dark:border-[#241933] space-y-3">
+                  <div className="flex items-center gap-2">
+                    <DollarSign className="w-4 h-4 text-[#C99A35] dark:text-[#F5D061]" />
+                    <div>
+                      <h3 className="text-xs font-semibold text-[#211B25] dark:text-[#F3EFEA]">
+                        POS Dual-Currency Exchange Rate (USD → LRD)
+                      </h3>
+                      <p className="text-[11px] text-[#746B78] dark:text-[#9C8EB2]">
+                        Required before cashiers can accept LRD (Liberian Dollar) transactions at the Physical POS. No fallback rate is ever used when unset.
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div className="space-y-1.5">
+                      <label className="text-xs font-semibold text-[#524858] dark:text-[#C5B9D8]">
+                        Official Rate (1 USD = ? LRD)
+                      </label>
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        placeholder="Leave empty if unset (e.g. 190.00)"
+                        value={settingsForm.usdToLrdRate ?? ''}
+                        onChange={e => {
+                          const raw = e.target.value.trim();
+                          const parsed = raw === '' ? undefined : parseFloat(raw);
+                          setSettingsForm({
+                            ...settingsForm,
+                            usdToLrdRate:
+                              parsed !== undefined && Number.isFinite(parsed) && parsed > 0
+                                ? parsed
+                                : undefined
+                          });
+                        }}
+                        className={inputClass}
+                      />
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <label className="text-xs font-semibold text-[#524858] dark:text-[#C5B9D8]">
+                        LRD Cash Rounding Step
+                      </label>
+                      <select
+                        value={settingsForm.lrdRoundingStep || 5}
+                        onChange={e =>
+                          setSettingsForm({
+                            ...settingsForm,
+                            lrdRoundingStep: parseInt(e.target.value, 10) || 5
+                          })
+                        }
+                        className={inputClass}
+                      >
+                        <option value={1}>Nearest L$1</option>
+                        <option value={5}>Nearest L$5</option>
+                        <option value={10}>Nearest L$10</option>
+                        <option value={50}>Nearest L$50</option>
+                        <option value={100}>Nearest L$100</option>
+                      </select>
+                    </div>
+                  </div>
+                </div>
+
                 {!isSuperAdmin && (
                   <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-700/60 text-amber-900 dark:text-amber-200 text-xs flex items-start gap-2">
                     <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
                     <span>
-                      Your account role is <strong>admin</strong>. Only <strong>super_admin</strong> accounts can publish changes to global business settings.
+                      Your account role is <strong>{adminUser?.role || 'staff'}</strong>. Only <strong>super_admin</strong> accounts can publish changes to global business settings.
                     </span>
                   </div>
                 )}
@@ -1987,222 +2554,381 @@ $$;
       </div>
 
       {/* EDIT PRODUCT MODAL */}
-      {isProductModalOpen && editingProduct && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-          <div className="fixed inset-0 bg-black/75 dark:bg-black/80 backdrop-blur-sm" onClick={() => setIsProductModalOpen(false)} />
-          <div className="relative w-full max-w-xl bg-white dark:bg-[#120D1B] rounded-3xl border border-[#E4DDD0] dark:border-[#3B2D54] p-6 sm:p-8 space-y-5 max-h-[90vh] overflow-y-auto z-10 shadow-2xl">
-            <div className="flex items-center justify-between border-b border-[#E4DDD0] dark:border-[#241933] pb-3">
-              <h3 className="text-lg font-serif font-bold text-[#211B25] dark:text-[#F3EFEA]">
-                {editingProduct.id ? 'Edit Product' : 'New Product'}
-              </h3>
-              <button
-                onClick={() => setIsProductModalOpen(false)}
-                className="text-[#746B78] dark:text-[#8C829B] hover:text-[#211B25] dark:hover:text-[#F3EFEA] cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
+      {isProductModalOpen && editingProduct && (() => {
+        const isExistingProduct = Boolean(
+          editingProduct.id && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(editingProduct.id)
+        );
+        const hasVariants = Array.isArray(editingProduct.variants) && editingProduct.variants.length > 0;
+        const selectedVariantForStock = hasVariants
+          ? editingProduct.variants!.find(v => v.id === stockAdjVariantId) || editingProduct.variants![0]
+          : null;
+        const liveEffectiveStock = getEffectiveProductStock(editingProduct);
 
-            <form onSubmit={handleSaveProduct} className="space-y-4 text-xs">
-              <div className="space-y-1">
-                <label className="font-semibold text-[#524858] dark:text-[#C5B9D8]">Product Name</label>
-                <input
-                  type="text"
-                  required
-                  value={editingProduct.name}
-                  onChange={e => {
-                    const name = e.target.value;
-                    const slug = name
-                      .toLowerCase()
-                      .replace(/[^a-z0-9]+/g, '-')
-                      .replace(/(^-|-$)/g, '');
-                    setEditingProduct({ ...editingProduct, name, slug });
-                  }}
-                  className={modalInputClass}
-                />
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+            <div className="fixed inset-0 bg-black/75 dark:bg-black/80 backdrop-blur-sm" onClick={() => setIsProductModalOpen(false)} />
+            <div className="relative w-full max-w-xl bg-white dark:bg-[#120D1B] rounded-3xl border border-[#E4DDD0] dark:border-[#3B2D54] p-6 sm:p-8 space-y-5 max-h-[90vh] overflow-y-auto z-10 shadow-2xl">
+              <div className="flex items-center justify-between border-b border-[#E4DDD0] dark:border-[#241933] pb-3">
+                <h3 className="text-lg font-serif font-bold text-[#211B25] dark:text-[#F3EFEA]">
+                  {isExistingProduct
+                    ? isInventoryClerkOnly
+                      ? 'Product Live Inventory Adjustment'
+                      : 'Edit Product'
+                    : 'New Product'}
+                </h3>
+                <button
+                  onClick={() => setIsProductModalOpen(false)}
+                  className="text-[#746B78] dark:text-[#8C829B] hover:text-[#211B25] dark:hover:text-[#F3EFEA] cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
               </div>
 
-              <div className="grid grid-cols-2 gap-4">
+              <form onSubmit={handleSaveProduct} className="space-y-4 text-xs">
                 <div className="space-y-1">
-                  <label className="font-semibold text-[#524858] dark:text-[#C5B9D8]">Category</label>
-                  <select
-                    value={editingProduct.categoryId}
-                    onChange={e => setEditingProduct({ ...editingProduct, categoryId: e.target.value })}
+                  <label className="font-semibold text-[#524858] dark:text-[#C5B9D8]">Product Name</label>
+                  <input
+                    type="text"
+                    required
+                    disabled={isInventoryClerkOnly}
+                    value={editingProduct.name}
+                    onChange={e => {
+                      const name = e.target.value;
+                      const slug = name
+                        .toLowerCase()
+                        .replace(/[^a-z0-9]+/g, '-')
+                        .replace(/(^-|-$)/g, '');
+                      setEditingProduct({ ...editingProduct, name, slug });
+                    }}
                     className={modalInputClass}
+                  />
+                </div>
+
+                <div className="grid grid-cols-2 gap-4">
+                  <div className="space-y-1">
+                    <label className="font-semibold text-[#524858] dark:text-[#C5B9D8]">Category</label>
+                    <select
+                      disabled={isInventoryClerkOnly}
+                      value={editingProduct.categoryId}
+                      onChange={e => setEditingProduct({ ...editingProduct, categoryId: e.target.value })}
+                      className={modalInputClass}
+                    >
+                      {categories.map(c => (
+                        <option key={c.id} value={c.id}>
+                          {c.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="font-semibold text-[#524858] dark:text-[#C5B9D8]">Price (USD)</label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      required
+                      disabled={isInventoryClerkOnly}
+                      value={editingProduct.price}
+                      onChange={e => setEditingProduct({ ...editingProduct, price: parseFloat(e.target.value) || 0 })}
+                      className={modalInputClass}
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                  <div className="space-y-1">
+                    <label className="font-semibold text-[#524858] dark:text-[#C5B9D8]">SKU</label>
+                    <input
+                      type="text"
+                      disabled={isInventoryClerkOnly}
+                      value={editingProduct.sku}
+                      onChange={e => setEditingProduct({ ...editingProduct, sku: e.target.value })}
+                      className={modalInputClass}
+                    />
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="font-semibold text-[#524858] dark:text-[#C5B9D8]">Barcode (Optional)</label>
+                    <input
+                      type="text"
+                      disabled={isInventoryClerkOnly}
+                      placeholder="EAN / UPC / Code-128"
+                      value={editingProduct.barcode || ''}
+                      onChange={e => setEditingProduct({ ...editingProduct, barcode: e.target.value })}
+                      className={modalInputClass}
+                    />
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="font-semibold text-[#524858] dark:text-[#C5B9D8]">
+                      {isExistingProduct ? 'Live Stock (Protected)' : 'Initial Stock Quantity'}
+                    </label>
+                    {isExistingProduct ? (
+                      <div className="px-3 py-2 rounded-xl bg-[#F2EBDD]/60 dark:bg-[#1E1430] border border-[#E4DDD0] dark:border-[#34244C] text-[#211B25] dark:text-[#F5D061] font-semibold">
+                        {liveEffectiveStock} units
+                      </div>
+                    ) : (
+                      <input
+                        type="number"
+                        min="0"
+                        required
+                        value={editingProduct.stockQuantity}
+                        onChange={e => setEditingProduct({ ...editingProduct, stockQuantity: parseInt(e.target.value) || 0 })}
+                        className={modalInputClass}
+                      />
+                    )}
+                  </div>
+                </div>
+
+                {isExistingProduct && (
+                  <p className="text-[11px] text-[#746B78] dark:text-[#9C8EB2]">
+                    Metadata edits never overwrite live inventory. Use the <strong>Adjust Live Stock</strong> section below to record restocks, cycle counts, or damage write-offs with an audit trail.
+                  </p>
+                )}
+
+                {canManageCatalog && (
+                  <>
+                    <div className="grid grid-cols-2 gap-4">
+                      <div className="space-y-1">
+                        <label className="font-semibold text-[#524858] dark:text-[#C5B9D8]">Brand (Optional)</label>
+                        <input
+                          type="text"
+                          value={editingProduct.brand || ''}
+                          onChange={e => setEditingProduct({ ...editingProduct, brand: e.target.value })}
+                          className={modalInputClass}
+                        />
+                      </div>
+
+                      <div className="space-y-1">
+                        <label className="font-semibold text-[#524858] dark:text-[#C5B9D8]">Size / Volume (Optional)</label>
+                        <input
+                          type="text"
+                          value={editingProduct.sizeOrVolume || ''}
+                          onChange={e => setEditingProduct({ ...editingProduct, sizeOrVolume: e.target.value })}
+                          className={modalInputClass}
+                        />
+                      </div>
+                    </div>
+
+                    {/* PRODUCT IMAGE UPLOADER */}
+                    <ProductImageUploader
+                      imageUrl={editingProduct.images[0] || ''}
+                      productId={editingProduct.id || 'new-product'}
+                      label="Product Image"
+                      onImageChange={url => {
+                        const currentRest = editingProduct.images.slice(1);
+                        setEditingProduct({
+                          ...editingProduct,
+                          images: url ? [url, ...currentRest] : currentRest
+                        });
+                      }}
+                      onUploadStateChange={uploading => setIsUploadingProductImage(uploading)}
+                    />
+
+                    <div className="space-y-1">
+                      <label className="font-semibold text-[#524858] dark:text-[#C5B9D8]">Description</label>
+                      <textarea
+                        rows={3}
+                        required
+                        value={editingProduct.description}
+                        onChange={e => setEditingProduct({ ...editingProduct, description: e.target.value })}
+                        className={modalInputClass}
+                      />
+                    </div>
+
+                    <div className="flex flex-wrap gap-4 pt-2">
+                      <label className="flex items-center gap-2 text-[#524858] dark:text-[#C5B9D8] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={editingProduct.isAvailable}
+                          onChange={e => setEditingProduct({ ...editingProduct, isAvailable: e.target.checked })}
+                          className="rounded bg-[#FAF8F4] dark:bg-[#1A1227] border-[#E4DDD0] dark:border-[#34244C] text-[#8B42C9] dark:text-[#A855F7]"
+                        />
+                        <span>Is Available</span>
+                      </label>
+
+                      <label className="flex items-center gap-2 text-[#524858] dark:text-[#C5B9D8] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={editingProduct.isFeatured}
+                          onChange={e => setEditingProduct({ ...editingProduct, isFeatured: e.target.checked })}
+                          className="rounded bg-[#FAF8F4] dark:bg-[#1A1227] border-[#E4DDD0] dark:border-[#34244C] text-[#8B42C9] dark:text-[#A855F7]"
+                        />
+                        <span>Featured</span>
+                      </label>
+
+                      <label className="flex items-center gap-2 text-[#524858] dark:text-[#C5B9D8] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={editingProduct.isNewArrival}
+                          onChange={e => setEditingProduct({ ...editingProduct, isNewArrival: e.target.checked })}
+                          className="rounded bg-[#FAF8F4] dark:bg-[#1A1227] border-[#E4DDD0] dark:border-[#34244C] text-[#8B42C9] dark:text-[#A855F7]"
+                        />
+                        <span>New Arrival</span>
+                      </label>
+
+                      <label className="flex items-center gap-2 text-[#524858] dark:text-[#C5B9D8] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={editingProduct.isBestSeller}
+                          onChange={e => setEditingProduct({ ...editingProduct, isBestSeller: e.target.checked })}
+                          className="rounded bg-[#FAF8F4] dark:bg-[#1A1227] border-[#E4DDD0] dark:border-[#34244C] text-[#8B42C9] dark:text-[#A855F7]"
+                        />
+                        <span>Customer Favourite</span>
+                      </label>
+                    </div>
+                  </>
+                )}
+
+                {productSaveError && (
+                  <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-300 dark:border-red-700/60 text-red-700 dark:text-red-200 text-xs flex items-start gap-2">
+                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                    <span>{productSaveError}</span>
+                  </div>
+                )}
+
+                <div className="pt-4 border-t border-[#E4DDD0] dark:border-[#241933] flex justify-end gap-3">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setProductSaveError(null);
+                      setIsProductModalOpen(false);
+                    }}
+                    className="px-4 py-2 rounded-xl bg-[#FAF8F4] dark:bg-[#1A1227] border border-[#E4DDD0] dark:border-transparent text-[#524858] dark:text-[#C5B9D8] hover:bg-[#F2EBDD] dark:hover:bg-[#251A38] transition-colors cursor-pointer"
                   >
-                    {categories.map(c => (
-                      <option key={c.id} value={c.id}>
-                        {c.name}
-                      </option>
-                    ))}
-                  </select>
+                    {canManageCatalog ? 'Cancel' : 'Close'}
+                  </button>
+                  {canManageCatalog && (
+                    <button
+                      type="submit"
+                      disabled={isUploadingProductImage || isSavingProduct || !editingProduct.images[0]}
+                      className="px-5 py-2 rounded-xl bg-gradient-to-r from-[#8B42C9] to-[#C99A35] dark:from-[#A855F7] dark:to-[#CA8A04] text-white dark:text-[#0A0710] font-semibold disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2 shadow-md transition-all cursor-pointer"
+                    >
+                      {(isUploadingProductImage || isSavingProduct) && <RefreshCw className="w-4 h-4 animate-spin" />}
+                      <span>
+                        {isUploadingProductImage
+                          ? 'Uploading Image...'
+                          : isSavingProduct
+                            ? 'Saving to Supabase...'
+                            : 'Save Product Metadata'}
+                      </span>
+                    </button>
+                  )}
                 </div>
+              </form>
 
-                <div className="space-y-1">
-                  <label className="font-semibold text-[#524858] dark:text-[#C5B9D8]">Price (USD)</label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    min="0"
-                    required
-                    value={editingProduct.price}
-                    onChange={e => setEditingProduct({ ...editingProduct, price: parseFloat(e.target.value) || 0 })}
-                    className={modalInputClass}
-                  />
-                </div>
-              </div>
+              {/* AUDITED LIVE STOCK ADJUSTMENT SECTION (EXISTING PRODUCTS) */}
+              {isExistingProduct && (
+                <div className="pt-4 border-t border-[#E4DDD0] dark:border-[#2B1F3F] space-y-3 text-xs">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <h4 className="font-serif font-bold text-sm text-[#211B25] dark:text-[#F5D061]">
+                        Adjust Live Stock (Audited)
+                      </h4>
+                      <p className="text-[11px] text-[#746B78] dark:text-[#9C8EB2]">
+                        Creates an immutable entry in the shared inventory ledger with stale-stock conflict protection.
+                      </p>
+                    </div>
+                  </div>
 
-              <div className="grid grid-cols-2 gap-4">
-                <div className="space-y-1">
-                  <label className="font-semibold text-[#524858] dark:text-[#C5B9D8]">SKU</label>
-                  <input
-                    type="text"
-                    value={editingProduct.sku}
-                    onChange={e => setEditingProduct({ ...editingProduct, sku: e.target.value })}
-                    className={modalInputClass}
-                  />
-                </div>
+                  {hasVariants && (
+                    <div className="space-y-1">
+                      <label className="font-semibold text-[#524858] dark:text-[#C5B9D8]">
+                        Select Variant (Parent total auto-syncs: {liveEffectiveStock})
+                      </label>
+                      <select
+                        value={selectedVariantForStock?.id || ''}
+                        onChange={e => setStockAdjVariantId(e.target.value)}
+                        className={modalInputClass}
+                      >
+                        {editingProduct.variants!.map(v => (
+                          <option key={v.id} value={v.id}>
+                            {v.variantName}: {v.variantValue} ({v.stockQuantity} in stock)
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
 
-                <div className="space-y-1">
-                  <label className="font-semibold text-[#524858] dark:text-[#C5B9D8]">Stock Quantity</label>
-                  <input
-                    type="number"
-                    min="0"
-                    required
-                    value={editingProduct.stockQuantity}
-                    onChange={e => setEditingProduct({ ...editingProduct, stockQuantity: parseInt(e.target.value) || 0 })}
-                    className={modalInputClass}
-                  />
-                </div>
-              </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="space-y-1">
+                      <label className="font-semibold text-[#524858] dark:text-[#C5B9D8]">Adjustment Type</label>
+                      <select
+                        value={stockAdjType}
+                        onChange={e => setStockAdjType(e.target.value as 'restock' | 'adjustment' | 'damage' | 'set')}
+                        className={modalInputClass}
+                      >
+                        <option value="restock">Restock (+ Add Units)</option>
+                        <option value="adjustment">Manual Count Delta (+/-)</option>
+                        <option value="damage">Damaged / Shrinkage Write-Off (- Units)</option>
+                        <option value="set">Set Exact Physical Count (= Total)</option>
+                      </select>
+                    </div>
 
-              <div className="grid grid-cols-2 gap-4">
-                <div className="space-y-1">
-                  <label className="font-semibold text-[#524858] dark:text-[#C5B9D8]">Brand (Optional)</label>
-                  <input
-                    type="text"
-                    value={editingProduct.brand || ''}
-                    onChange={e => setEditingProduct({ ...editingProduct, brand: e.target.value })}
-                    className={modalInputClass}
-                  />
-                </div>
+                    <div className="space-y-1">
+                      <label className="font-semibold text-[#524858] dark:text-[#C5B9D8]">
+                        {stockAdjType === 'set'
+                          ? 'Target Physical Stock'
+                          : stockAdjType === 'damage'
+                            ? 'Units Removed (Positive Count)'
+                            : stockAdjType === 'restock'
+                              ? 'Units Added'
+                              : 'Quantity Delta (e.g. +5 or -3)'}
+                      </label>
+                      <input
+                        type="number"
+                        value={stockAdjValue}
+                        onChange={e => setStockAdjValue(e.target.value)}
+                        className={modalInputClass}
+                      />
+                    </div>
+                  </div>
 
-                <div className="space-y-1">
-                  <label className="font-semibold text-[#524858] dark:text-[#C5B9D8]">Size / Volume (Optional)</label>
-                  <input
-                    type="text"
-                    value={editingProduct.sizeOrVolume || ''}
-                    onChange={e => setEditingProduct({ ...editingProduct, sizeOrVolume: e.target.value })}
-                    className={modalInputClass}
-                  />
-                </div>
-              </div>
+                  <div className="space-y-1">
+                    <label className="font-semibold text-[#524858] dark:text-[#C5B9D8]">
+                      Mandatory Audit Reason
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="e.g. Monthly supplier delivery batch #14 or Damaged shelf bottle"
+                      value={stockAdjReason}
+                      onChange={e => setStockAdjReason(e.target.value)}
+                      className={modalInputClass}
+                    />
+                  </div>
 
-              {/* PRODUCT IMAGE UPLOADER */}
-              <ProductImageUploader
-                imageUrl={editingProduct.images[0] || ''}
-                productId={editingProduct.id || 'new-product'}
-                label="Product Image"
-                onImageChange={url => {
-                  const currentRest = editingProduct.images.slice(1);
-                  setEditingProduct({
-                    ...editingProduct,
-                    images: url ? [url, ...currentRest] : currentRest
-                  });
-                }}
-                onUploadStateChange={uploading => setIsUploadingProductImage(uploading)}
-              />
+                  {stockAdjError && (
+                    <div className="p-2.5 rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-300 dark:border-red-700/60 text-red-700 dark:text-red-200 flex items-start gap-2">
+                      <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                      <span>{stockAdjError}</span>
+                    </div>
+                  )}
 
-              <div className="space-y-1">
-                <label className="font-semibold text-[#524858] dark:text-[#C5B9D8]">Description</label>
-                <textarea
-                  rows={3}
-                  required
-                  value={editingProduct.description}
-                  onChange={e => setEditingProduct({ ...editingProduct, description: e.target.value })}
-                  className={modalInputClass}
-                />
-              </div>
+                  {stockAdjSuccess && (
+                    <div className="p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-400/50 text-emerald-700 dark:text-emerald-300 flex items-start gap-2">
+                      <Check className="w-4 h-4 shrink-0 mt-0.5" />
+                      <span>{stockAdjSuccess}</span>
+                    </div>
+                  )}
 
-              <div className="flex flex-wrap gap-4 pt-2">
-                <label className="flex items-center gap-2 text-[#524858] dark:text-[#C5B9D8] cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={editingProduct.isAvailable}
-                    onChange={e => setEditingProduct({ ...editingProduct, isAvailable: e.target.checked })}
-                    className="rounded bg-[#FAF8F4] dark:bg-[#1A1227] border-[#E4DDD0] dark:border-[#34244C] text-[#8B42C9] dark:text-[#A855F7]"
-                  />
-                  <span>Is Available</span>
-                </label>
-
-                <label className="flex items-center gap-2 text-[#524858] dark:text-[#C5B9D8] cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={editingProduct.isFeatured}
-                    onChange={e => setEditingProduct({ ...editingProduct, isFeatured: e.target.checked })}
-                    className="rounded bg-[#FAF8F4] dark:bg-[#1A1227] border-[#E4DDD0] dark:border-[#34244C] text-[#8B42C9] dark:text-[#A855F7]"
-                  />
-                  <span>Featured</span>
-                </label>
-
-                <label className="flex items-center gap-2 text-[#524858] dark:text-[#C5B9D8] cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={editingProduct.isNewArrival}
-                    onChange={e => setEditingProduct({ ...editingProduct, isNewArrival: e.target.checked })}
-                    className="rounded bg-[#FAF8F4] dark:bg-[#1A1227] border-[#E4DDD0] dark:border-[#34244C] text-[#8B42C9] dark:text-[#A855F7]"
-                  />
-                  <span>New Arrival</span>
-                </label>
-
-                <label className="flex items-center gap-2 text-[#524858] dark:text-[#C5B9D8] cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={editingProduct.isBestSeller}
-                    onChange={e => setEditingProduct({ ...editingProduct, isBestSeller: e.target.checked })}
-                    className="rounded bg-[#FAF8F4] dark:bg-[#1A1227] border-[#E4DDD0] dark:border-[#34244C] text-[#8B42C9] dark:text-[#A855F7]"
-                  />
-                  <span>Customer Favourite</span>
-                </label>
-              </div>
-
-              {productSaveError && (
-                <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-300 dark:border-red-700/60 text-red-700 dark:text-red-200 text-xs flex items-start gap-2">
-                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                  <span>{productSaveError}</span>
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      disabled={isAdjustingStock}
+                      onClick={handleApplyLiveStockAdjustment}
+                      className="px-4 py-2 rounded-xl bg-[#8B42C9] dark:bg-[#A855F7] text-white font-semibold flex items-center gap-2 hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                    >
+                      {isAdjustingStock && <RefreshCw className="w-3.5 h-3.5 animate-spin" />}
+                      <span>{isAdjustingStock ? 'Recording Adjustment...' : 'Apply Live Stock Adjustment'}</span>
+                    </button>
+                  </div>
                 </div>
               )}
-
-              <div className="pt-4 border-t border-[#E4DDD0] dark:border-[#241933] flex justify-end gap-3">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setProductSaveError(null);
-                    setIsProductModalOpen(false);
-                  }}
-                  className="px-4 py-2 rounded-xl bg-[#FAF8F4] dark:bg-[#1A1227] border border-[#E4DDD0] dark:border-transparent text-[#524858] dark:text-[#C5B9D8] hover:bg-[#F2EBDD] dark:hover:bg-[#251A38] transition-colors cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={isUploadingProductImage || isSavingProduct || !editingProduct.images[0]}
-                  className="px-5 py-2 rounded-xl bg-gradient-to-r from-[#8B42C9] to-[#C99A35] dark:from-[#A855F7] dark:to-[#CA8A04] text-white dark:text-[#0A0710] font-semibold disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2 shadow-md transition-all cursor-pointer"
-                >
-                  {(isUploadingProductImage || isSavingProduct) && <RefreshCw className="w-4 h-4 animate-spin" />}
-                  <span>
-                    {isUploadingProductImage
-                      ? 'Uploading Image...'
-                      : isSavingProduct
-                        ? 'Saving to Supabase...'
-                        : 'Save Product'}
-                  </span>
-                </button>
-              </div>
-            </form>
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* EDIT CATEGORY MODAL */}
       {isCategoryModalOpen && editingCategory && (
@@ -2298,102 +3024,298 @@ $$;
       )}
 
       {/* ORDER DETAILS MODAL */}
-      {selectedOrder && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-          <div className="fixed inset-0 bg-black/75 dark:bg-black/80 backdrop-blur-sm" onClick={() => setSelectedOrder(null)} />
-          <div className="relative w-full max-w-2xl bg-white dark:bg-[#120D1B] rounded-3xl border border-[#E4DDD0] dark:border-[#3B2D54] p-6 sm:p-8 space-y-6 max-h-[90vh] overflow-y-auto z-10 shadow-2xl">
-            <div className="flex items-center justify-between border-b border-[#E4DDD0] dark:border-[#241933] pb-3">
-              <div>
-                <span className="text-[10px] text-[#8B42C9] dark:text-[#A855F7] uppercase tracking-wider font-semibold">
-                  Order Details
-                </span>
-                <h3 className="text-xl font-mono font-bold text-[#9E751C] dark:text-[#F5D061]">
-                  {selectedOrder.orderReference}
-                </h3>
-              </div>
-              <button
-                onClick={() => setSelectedOrder(null)}
-                className="text-[#746B78] dark:text-[#8C829B] hover:text-[#211B25] dark:hover:text-[#F3EFEA] cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
+      {selectedOrder && (() => {
+        const isTerminalOrder = ['Cancelled', 'Voided', 'Refunded'].includes(selectedOrder.orderStatus);
+        const canVerifyPayment = !isTerminalOrder && selectedOrder.paymentStatus !== 'Paid';
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
-              <div className="p-4 rounded-xl bg-[#FAF8F4] dark:bg-[#171022] border border-[#E4DDD0] dark:border-[#2D1E42] space-y-1">
-                <p className="font-semibold text-[#9E751C] dark:text-[#F5D061]">Customer Information</p>
-                <p className="text-[#211B25] dark:text-[#F3EFEA] font-medium">{selectedOrder.customerName}</p>
-                <p className="text-[#524858] dark:text-[#C5B9D8]">{selectedOrder.customerPhone}</p>
-                {selectedOrder.customerEmail && (
-                  <p className="text-[#746B78] dark:text-[#8C829B]">{selectedOrder.customerEmail}</p>
-                )}
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+            <div className="fixed inset-0 bg-black/75 dark:bg-black/80 backdrop-blur-sm" onClick={() => setSelectedOrder(null)} />
+            <div className="relative w-full max-w-2xl bg-white dark:bg-[#120D1B] rounded-3xl border border-[#E4DDD0] dark:border-[#3B2D54] p-6 sm:p-8 space-y-6 max-h-[90vh] overflow-y-auto z-10 shadow-2xl">
+              <div className="flex items-center justify-between border-b border-[#E4DDD0] dark:border-[#241933] pb-3">
+                <div>
+                  <span className="text-[10px] text-[#8B42C9] dark:text-[#A855F7] uppercase tracking-wider font-semibold">
+                    Order Details
+                  </span>
+                  <h3 className="text-xl font-mono font-bold text-[#9E751C] dark:text-[#F5D061]">
+                    {selectedOrder.orderReference}
+                  </h3>
+                </div>
+                <button
+                  onClick={() => setSelectedOrder(null)}
+                  className="text-[#746B78] dark:text-[#8C829B] hover:text-[#211B25] dark:hover:text-[#F3EFEA] cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
               </div>
 
-              <div className="p-4 rounded-xl bg-[#FAF8F4] dark:bg-[#171022] border border-[#E4DDD0] dark:border-[#2D1E42] space-y-1">
-                <p className="font-semibold text-[#8B42C9] dark:text-[#A855F7]">Fulfillment & Location</p>
-                <p className="text-[#211B25] dark:text-[#F3EFEA]">{selectedOrder.deliveryLocation}</p>
-                <p className="text-[#524858] dark:text-[#C5B9D8]">{selectedOrder.deliveryAddress}</p>
-                <p className="text-[11px] text-[#9E751C] dark:text-[#F5D061] font-semibold">
-                  {selectedOrder.deliveryMethod}
-                </p>
-              </div>
-            </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
+                <div className="p-4 rounded-xl bg-[#FAF8F4] dark:bg-[#171022] border border-[#E4DDD0] dark:border-[#2D1E42] space-y-1">
+                  <p className="font-semibold text-[#9E751C] dark:text-[#F5D061]">Customer Information</p>
+                  <p className="text-[#211B25] dark:text-[#F3EFEA] font-medium">{selectedOrder.customerName}</p>
+                  <p className="text-[#524858] dark:text-[#C5B9D8]">
+                    {selectedOrder.customerPhone || (selectedOrder.salesChannel === 'pos' ? 'In-Store Walk-In' : '')}
+                  </p>
+                  {selectedOrder.customerEmail && (
+                    <p className="text-[#746B78] dark:text-[#8C829B]">{selectedOrder.customerEmail}</p>
+                  )}
+                </div>
 
-            {/* Items */}
-            <div className="space-y-2">
-              <h4 className="text-xs uppercase tracking-wider text-[#746B78] dark:text-[#8C829B] font-semibold">
-                Ordered Items
-              </h4>
-              <div className="divide-y divide-[#E4DDD0] dark:divide-[#221633] border border-[#E4DDD0] dark:border-[#241933] rounded-xl p-3 bg-[#FAF8F4] dark:bg-[#171022]">
-                {selectedOrder.items.map((item, i) => (
-                  <div key={i} className="py-2.5 flex items-center justify-between text-xs">
-                    <div>
-                      <p className="font-medium text-[#211B25] dark:text-[#F3EFEA]">{item.productName}</p>
-                      {item.selectedVariant && (
-                        <p className="text-[10px] text-[#8B42C9] dark:text-[#A855F7]">{item.selectedVariant}</p>
+                <div className="p-4 rounded-xl bg-[#FAF8F4] dark:bg-[#171022] border border-[#E4DDD0] dark:border-[#2D1E42] space-y-1">
+                  <p className="font-semibold text-[#8B42C9] dark:text-[#A855F7]">
+                    {selectedOrder.salesChannel === 'pos' ? 'POS Channel & Payment' : 'Fulfillment & Location'}
+                  </p>
+                  <p className="text-[#211B25] dark:text-[#F3EFEA]">{selectedOrder.deliveryLocation}</p>
+                  <p className="text-[#524858] dark:text-[#C5B9D8]">{selectedOrder.deliveryAddress}</p>
+                  <p className="text-[11px] text-[#9E751C] dark:text-[#F5D061] font-semibold">
+                    {selectedOrder.deliveryMethod}
+                    {selectedOrder.paymentMethod ? ` · ${selectedOrder.paymentMethod}` : ''} ({selectedOrder.paymentStatus})
+                  </p>
+                  {selectedOrder.salesChannel === 'pos' && (
+                    <p className="text-[10px] text-[#746B78] dark:text-[#8C829B]">
+                      Cashier: {selectedOrder.staffName || selectedOrder.staffEmail || 'Staff'}
+                      {selectedOrder.exchangeRateLrd ? ` · FX: 1 USD = ${selectedOrder.exchangeRateLrd} LRD` : ''}
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              {(selectedOrder.cancelReason || selectedOrder.voidReason || selectedOrder.paymentVerifiedByEmail) && (
+                <div className="p-3.5 rounded-xl bg-[#FAF8F4] dark:bg-[#181125] border border-[#E4DDD0] dark:border-[#2F2145] text-xs space-y-1">
+                  {selectedOrder.paymentVerifiedByEmail && (
+                    <p className="text-emerald-700 dark:text-emerald-300">
+                      Payment verified by <strong>{selectedOrder.paymentVerifiedByEmail}</strong>
+                      {selectedOrder.paymentReference ? ` (Ref: ${selectedOrder.paymentReference})` : ''}
+                    </p>
+                  )}
+                  {(selectedOrder.cancelReason || selectedOrder.voidReason) && (
+                    <p className="text-red-700 dark:text-red-300">
+                      <strong>{selectedOrder.orderStatus}</strong>: {selectedOrder.voidReason || selectedOrder.cancelReason}{' '}
+                      {(selectedOrder.voidedByEmail || selectedOrder.cancelledByEmail) && (
+                        <span>— by {selectedOrder.voidedByEmail || selectedOrder.cancelledByEmail}</span>
                       )}
-                      <p className="text-[10px] text-[#746B78] dark:text-[#8C829B]">
-                        Qty: {item.quantity} × {selectedOrder.currency}
-                        {item.unitPrice.toFixed(2)}
-                      </p>
+                    </p>
+                  )}
+                </div>
+              )}
+
+              {/* Items */}
+              <div className="space-y-2">
+                <h4 className="text-xs uppercase tracking-wider text-[#746B78] dark:text-[#8C829B] font-semibold">
+                  Ordered Items
+                </h4>
+                <div className="divide-y divide-[#E4DDD0] dark:divide-[#221633] border border-[#E4DDD0] dark:border-[#241933] rounded-xl p-3 bg-[#FAF8F4] dark:bg-[#171022]">
+                  {selectedOrder.items.map((item, i) => (
+                    <div key={i} className="py-2.5 flex items-center justify-between text-xs">
+                      <div>
+                        <p className="font-medium text-[#211B25] dark:text-[#F3EFEA]">{item.productName}</p>
+                        {item.selectedVariant && (
+                          <p className="text-[10px] text-[#8B42C9] dark:text-[#A855F7]">{item.selectedVariant}</p>
+                        )}
+                        <p className="text-[10px] text-[#746B78] dark:text-[#8C829B]">
+                          Qty: {item.quantity} ×{' '}
+                          {selectedOrder.currency === 'LRD'
+                            ? formatPosAmount(item.unitPrice, 'LRD')
+                            : `${selectedOrder.currency}${item.unitPrice.toFixed(2)}`}
+                        </p>
+                      </div>
+                      <span className="font-semibold text-[#9E751C] dark:text-[#F5D061] tabular-nums">
+                        {selectedOrder.currency === 'LRD'
+                          ? formatPosAmount(item.subtotal, 'LRD')
+                          : `${selectedOrder.currency}${item.subtotal.toFixed(2)}`}
+                      </span>
                     </div>
-                    <span className="font-semibold text-[#9E751C] dark:text-[#F5D061] tabular-nums">
-                      {selectedOrder.currency}
-                      {item.subtotal.toFixed(2)}
+                  ))}
+                </div>
+              </div>
+
+              {/* Payment Verification Panel for Unpaid / Pending Verification Orders */}
+              {canVerifyPayment && (
+                <div className="p-4 rounded-2xl bg-amber-50/70 dark:bg-amber-950/20 border border-amber-300/70 dark:border-amber-700/50 space-y-2.5 text-xs">
+                  <p className="font-semibold text-amber-900 dark:text-amber-200">
+                    External / Settlement Payment Verification Required ({selectedOrder.paymentStatus})
+                  </p>
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <input
+                      type="text"
+                      placeholder="Optional bank / MoMo confirmation reference"
+                      value={verifyPaymentRefInput}
+                      onChange={e => setVerifyPaymentRefInput(e.target.value)}
+                      className={modalInputClass}
+                    />
+                    <button
+                      type="button"
+                      disabled={isVerifyingOrderPayment}
+                      onClick={() => handleVerifyOrderPayment(selectedOrder)}
+                      className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-semibold shrink-0 disabled:opacity-50 flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      {isVerifyingOrderPayment ? (
+                        <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Check className="w-3.5 h-3.5" />
+                      )}
+                      <span>{isVerifyingOrderPayment ? 'Verifying...' : 'Verify & Mark Paid'}</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Total, Status Change, and Cancel / Void / Refund Actions */}
+              <div className="pt-3 border-t border-[#E4DDD0] dark:border-[#241933] space-y-3 text-xs">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div>
+                    <span className="text-[#746B78] dark:text-[#8C829B]">Total Amount: </span>
+                    <span className="text-lg font-serif font-bold text-[#9E751C] dark:text-[#F5D061] tabular-nums">
+                      {selectedOrder.currency === 'LRD'
+                        ? formatPosAmount(selectedOrder.totalAmount, 'LRD')
+                        : `${selectedOrder.currency}${selectedOrder.totalAmount.toFixed(2)}`}
                     </span>
                   </div>
-                ))}
-              </div>
-            </div>
 
-            {/* Total and Status change */}
-            <div className="pt-3 border-t border-[#E4DDD0] dark:border-[#241933] flex flex-col sm:flex-row sm:items-center justify-between gap-4 text-xs">
-              <div>
-                <span className="text-[#746B78] dark:text-[#8C829B]">Total Amount: </span>
-                <span className="text-lg font-serif font-bold text-[#9E751C] dark:text-[#F5D061] tabular-nums">
-                  {selectedOrder.currency}
-                  {selectedOrder.totalAmount.toFixed(2)}
-                </span>
-              </div>
+                  <div className="flex items-center gap-2">
+                    <span className="text-[#746B78] dark:text-[#8C829B]">Status:</span>
+                    {isTerminalOrder ? (
+                      <span className="px-3 py-1.5 rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-300 dark:border-red-800/50 font-semibold text-red-700 dark:text-red-300">
+                        {selectedOrder.orderStatus} (Locked)
+                      </span>
+                    ) : (
+                      <select
+                        value={selectedOrder.orderStatus}
+                        onChange={e => handleUpdateOrderStatus(selectedOrder.id, e.target.value as OrderStatus)}
+                        className="bg-[#FAF8F4] dark:bg-[#1A1227] border border-[#E4DDD0] dark:border-[#3A2854] text-xs text-[#9E751C] dark:text-[#F5D061] px-3 py-1.5 rounded-lg focus:outline-none cursor-pointer"
+                      >
+                        <option value="Pending">Pending</option>
+                        <option value="Confirmed">Confirmed</option>
+                        <option value="Processing">Processing</option>
+                        <option value="Ready for Pickup">Ready for Pickup</option>
+                        <option value="Out for Delivery">Out for Delivery</option>
+                        <option value="Completed">Completed</option>
+                      </select>
+                    )}
+                  </div>
+                </div>
 
-              <div className="flex items-center gap-2">
-                <span className="text-[#746B78] dark:text-[#8C829B]">Change Status:</span>
-                <select
-                  value={selectedOrder.orderStatus}
-                  onChange={e => handleUpdateOrderStatus(selectedOrder.id, e.target.value as OrderStatus)}
-                  className="bg-[#FAF8F4] dark:bg-[#1A1227] border border-[#E4DDD0] dark:border-[#3A2854] text-xs text-[#9E751C] dark:text-[#F5D061] px-3 py-1.5 rounded-lg focus:outline-none cursor-pointer"
-                >
-                  <option value="Pending">Pending</option>
-                  <option value="Confirmed">Confirmed</option>
-                  <option value="Processing">Processing</option>
-                  <option value="Ready for Pickup">Ready for Pickup</option>
-                  <option value="Out for Delivery">Out for Delivery</option>
-                  <option value="Completed">Completed</option>
-                  <option value="Cancelled">Cancelled</option>
-                </select>
+                {!isTerminalOrder && (
+                  <div className="flex flex-wrap justify-end gap-2 pt-2 border-t border-[#E4DDD0] dark:border-[#241933]">
+                    {selectedOrder.salesChannel === 'pos' ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => openOrderActionModal(selectedOrder, 'void_pos')}
+                          className="px-3.5 py-1.5 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-300 dark:border-red-800/50 text-red-700 dark:text-red-300 font-semibold hover:opacity-90 cursor-pointer"
+                        >
+                          Void POS Sale &amp; Restore Stock
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => openOrderActionModal(selectedOrder, 'refund_pos')}
+                          className="px-3.5 py-1.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-700/50 text-amber-800 dark:text-amber-300 font-semibold hover:opacity-90 cursor-pointer"
+                        >
+                          Issue Refund &amp; Restore Stock
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => openOrderActionModal(selectedOrder, 'cancel_online')}
+                        className="px-3.5 py-1.5 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-300 dark:border-red-800/50 text-red-700 dark:text-red-300 font-semibold hover:opacity-90 cursor-pointer"
+                      >
+                        Cancel Order &amp; Restore Stock
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
             </div>
           </div>
+        );
+      })()}
+
+      {/* AUDITED ORDER CANCELLATION / VOID / REFUND REASON MODAL */}
+      {orderActionTarget && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center p-4">
+          <div
+            className="fixed inset-0 bg-black/75 dark:bg-black/80 backdrop-blur-sm"
+            onClick={() => !isProcessingOrderAction && setOrderActionTarget(null)}
+          />
+          <form
+            onSubmit={handleConfirmOrderAction}
+            className="relative w-full max-w-md bg-white dark:bg-[#120D1B] rounded-3xl border border-[#E4DDD0] dark:border-[#3B2D54] p-6 space-y-4 z-10 shadow-2xl text-xs"
+          >
+            <div className="flex items-center justify-between border-b border-[#E4DDD0] dark:border-[#241933] pb-3">
+              <h3 className="text-base font-serif font-bold text-[#211B25] dark:text-[#F3EFEA]">
+                {orderActionTarget.mode === 'cancel_online'
+                  ? 'Cancel Online Order'
+                  : orderActionTarget.mode === 'refund_pos'
+                    ? 'Issue POS Sale Refund'
+                    : 'Void POS Sale'}
+              </h3>
+              <button
+                type="button"
+                disabled={isProcessingOrderAction}
+                onClick={() => setOrderActionTarget(null)}
+                className="text-[#746B78] dark:text-[#8C829B] hover:text-[#211B25] dark:hover:text-[#F3EFEA] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <p className="text-[#524858] dark:text-[#C5B9D8] leading-relaxed">
+              Order <strong className="font-mono text-[#9E751C] dark:text-[#F5D061]">{orderActionTarget.order.orderReference}</strong> will be marked{' '}
+              <strong>
+                {orderActionTarget.mode === 'cancel_online'
+                  ? 'Cancelled'
+                  : orderActionTarget.mode === 'refund_pos'
+                    ? 'Refunded'
+                    : 'Voided'}
+              </strong>{' '}
+              and live inventory will be atomically restored once. This action is audited and cannot be undone.
+            </p>
+
+            <div className="space-y-1.5">
+              <label className="font-semibold text-[#524858] dark:text-[#C5B9D8]">
+                Mandatory Reason (minimum 3 characters)
+              </label>
+              <textarea
+                rows={3}
+                required
+                minLength={3}
+                maxLength={300}
+                placeholder="Explain why this order is being cancelled, voided, or refunded..."
+                value={orderActionReason}
+                onChange={e => setOrderActionReason(e.target.value)}
+                className={modalInputClass}
+              />
+            </div>
+
+            {orderActionError && (
+              <div className="p-2.5 rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-300 dark:border-red-700/60 text-red-700 dark:text-red-200 flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{orderActionError}</span>
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-[#E4DDD0] dark:border-[#241933]">
+              <button
+                type="button"
+                disabled={isProcessingOrderAction}
+                onClick={() => setOrderActionTarget(null)}
+                className="px-4 py-2 rounded-xl bg-[#FAF8F4] dark:bg-[#1A1227] border border-[#E4DDD0] dark:border-transparent text-[#524858] dark:text-[#C5B9D8] cursor-pointer"
+              >
+                Keep Order
+              </button>
+              <button
+                type="submit"
+                disabled={isProcessingOrderAction || orderActionReason.trim().length < 3}
+                className="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white font-semibold flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+              >
+                {isProcessingOrderAction && <RefreshCw className="w-3.5 h-3.5 animate-spin" />}
+                <span>
+                  {isProcessingOrderAction ? 'Processing...' : 'Confirm & Restore Stock'}
+                </span>
+              </button>
+            </div>
+          </form>
         </div>
       )}
 

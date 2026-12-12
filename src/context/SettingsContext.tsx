@@ -17,11 +17,25 @@ interface SettingsContextType {
 
 const SettingsContext = createContext<SettingsContextType | undefined>(undefined);
 
+const PRODUCT_FONT_STACKS: Record<string, string> = {
+  jakarta: '"Plus Jakarta Sans", "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
+  'dm-sans': '"DM Sans", "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
+  manrope: '"Manrope", "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
+  outfit: '"Outfit", "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif'
+};
+
 export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [settings, setSettings] = useState<SiteSettings>(() => store.getSettings());
   const [categories, setCategories] = useState<Category[]>(() => store.getCategories());
   const [products, setProducts] = useState<Product[]>(() => store.getProducts());
   const [isHydratedRemote, setIsHydratedRemote] = useState<boolean>(() => !isSupabaseConfigured);
+
+  useEffect(() => {
+    const root = document.documentElement;
+    const fontKey = settings.productDisplayFont || 'jakarta';
+    root.style.setProperty('--font-product', PRODUCT_FONT_STACKS[fontKey] || PRODUCT_FONT_STACKS.jakarta);
+    root.dataset.productImageFit = settings.productImageFit || 'smart';
+  }, [settings.productDisplayFont, settings.productImageFit]);
 
   const hydrateFromSupabase = useCallback(async () => {
     if (!isSupabaseConfigured) {
