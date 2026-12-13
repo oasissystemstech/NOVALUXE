@@ -27,6 +27,7 @@ import {
   RotateCcw
 } from 'lucide-react';
 import { ProductImage } from './ProductImage';
+import { PosReceiptModal } from './PosReceiptModal';
 import {
   ExchangeRateInfo,
   Order,
@@ -1710,318 +1711,37 @@ export const PosCheckoutView: React.FC<PosCheckoutViewProps> = ({
         </div>
       )}
 
-      {/* PRINTABLE RECEIPT MODAL (LIVE OR ISOLATED DEMO) */}
-      {activeReceipt && (() => {
-        const isDemoReceipt =
-          isDemoMode || Boolean(activeReceipt.orderReference?.startsWith('DEMO-POS-'));
-        const closeReceiptModal = () => {
-          if (isDemoMode) {
-            setCompletedDemoReceipt(null);
-          } else {
-            setCompletedReceipt(null);
+      {/* PRINTABLE 80MM THERMAL ROLL-OUT RECEIPT MODAL (LIVE OR ISOLATED DEMO) */}
+      {activeReceipt && (
+        <PosReceiptModal
+          receipt={activeReceipt}
+          settings={settings}
+          isDemoReceipt={
+            isDemoMode || Boolean(activeReceipt.orderReference?.startsWith('DEMO-POS-'))
           }
-        };
-
-        return (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-            <div
-              className="fixed inset-0 bg-black/80 backdrop-blur-sm no-print"
-              onClick={closeReceiptModal}
-            />
-            <div className="relative w-full max-w-md bg-white dark:bg-[#120D1B] rounded-3xl border border-[#E4DDD0] dark:border-[#3B2D54] p-6 space-y-4 max-h-[90vh] overflow-y-auto z-10 shadow-2xl">
-              <div className="flex items-center justify-between no-print">
-                <div
-                  className={`flex items-center gap-2 ${
-                    activeReceipt.orderStatus === 'Voided' || activeReceipt.orderStatus === 'Refunded'
-                      ? 'text-red-600 dark:text-red-400'
-                      : isDemoReceipt
-                        ? 'text-amber-700 dark:text-amber-300'
-                        : 'text-emerald-700 dark:text-emerald-400'
-                  }`}
-                >
-                  {activeReceipt.orderStatus === 'Voided' || activeReceipt.orderStatus === 'Refunded' ? (
-                    <Ban className="w-5 h-5" />
-                  ) : isDemoReceipt ? (
-                    <FlaskConical className="w-5 h-5" />
-                  ) : (
-                    <CheckCircle2 className="w-5 h-5" />
-                  )}
-                  <span className="text-sm font-semibold">
-                    {activeReceipt.orderStatus === 'Voided'
-                      ? isDemoReceipt
-                        ? 'Demo Sale Voided'
-                        : 'POS Sale Voided'
-                      : activeReceipt.orderStatus === 'Refunded'
-                        ? isDemoReceipt
-                          ? 'Demo Sale Refunded'
-                          : 'POS Sale Refunded'
-                        : isDemoReceipt
-                          ? 'Demo Sale Completed (Simulated)'
-                          : 'POS Sale Recorded'}
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  onClick={closeReceiptModal}
-                  className="text-[#746B78] hover:text-[#211B25] dark:hover:text-[#F3EFEA] cursor-pointer"
-                >
-                  <X className="w-5 h-5" />
-                </button>
-              </div>
-
-              {voidError && (
-                <div className="p-2.5 rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-300 dark:border-red-700/60 text-red-700 dark:text-red-200 text-xs flex items-start gap-2 no-print">
-                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                  <span>{voidError}</span>
-                </div>
-              )}
-
-              {/* Receipt Document (targeted for @media print) */}
-              <div
-                id="novaluxe-pos-receipt"
-                className="bg-[#FAF8F4] dark:bg-[#0D0914] border border-[#E4DDD0] dark:border-[#2D1E42] rounded-2xl p-5 space-y-4 text-xs text-[#211B25] dark:text-[#F3EFEA]"
-              >
-                {isDemoReceipt && (
-                  <div className="p-2.5 rounded-xl bg-amber-100 dark:bg-amber-950/70 border-2 border-dashed border-amber-500 text-amber-950 dark:text-amber-100 text-center space-y-0.5">
-                    <p className="font-extrabold uppercase tracking-wider text-[11px]">
-                      DEMO TRANSACTION — NOT A REAL SALE
-                    </p>
-                    <p className="text-[10px]">
-                      Simulated Demonstration Receipt · No Live Payment or Stock Deduction
-                    </p>
-                  </div>
-                )}
-
-                {(activeReceipt.orderStatus === 'Voided' || activeReceipt.orderStatus === 'Refunded') && (
-                  <div className="p-2.5 rounded-xl bg-red-100 dark:bg-red-950/60 border border-red-300 dark:border-red-800/60 text-red-800 dark:text-red-200 text-center space-y-0.5">
-                    <p className="font-bold uppercase tracking-wider text-[11px]">
-                      {activeReceipt.orderStatus} RECEIPT —{' '}
-                      {isDemoReceipt ? 'DEMO STOCK RESTORED' : 'STOCK RESTORED'}
-                    </p>
-                    {activeReceipt.voidReason && (
-                      <p className="text-[10px]">Reason: {activeReceipt.voidReason}</p>
-                    )}
-                  </div>
-                )}
-
-                <div className="text-center space-y-1 border-b border-dashed border-[#D4CBB8] dark:border-[#34244C] pb-3">
-                  <h3 className="text-lg font-serif font-bold tracking-wide">
-                    {settings.businessName || 'NOVALUXE by Sennel'}
-                  </h3>
-                  <p className="text-[11px] text-[#746B78] dark:text-[#9C8EB2]">
-                    {settings.location}
-                  </p>
-                  <p className="text-[11px] text-[#746B78] dark:text-[#9C8EB2]">
-                    {settings.phoneNumbers?.join(' · ') || settings.whatsapp}
-                  </p>
-                </div>
-
-                <div className="space-y-1 text-[11px] border-b border-dashed border-[#D4CBB8] dark:border-[#34244C] pb-3">
-                  <div className="flex justify-between">
-                    <span className="text-[#746B78] dark:text-[#9C8EB2]">
-                      {isDemoReceipt ? 'Demo Receipt No:' : 'Receipt No:'}
-                    </span>
-                    <span className="font-mono font-bold text-[#9E751C] dark:text-[#F5D061]">
-                      {activeReceipt.orderReference}
-                    </span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-[#746B78] dark:text-[#9C8EB2]">Date:</span>
-                    <span>{new Date(activeReceipt.createdAt).toLocaleString()}</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-[#746B78] dark:text-[#9C8EB2]">Cashier:</span>
-                    <span>{activeReceipt.staffName || activeReceipt.staffEmail || 'Store Staff'}</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-[#746B78] dark:text-[#9C8EB2]">Customer:</span>
-                    <span>
-                      {activeReceipt.customerName}
-                      {activeReceipt.customerPhone ? ` (${activeReceipt.customerPhone})` : ''}
-                    </span>
-                  </div>
-                </div>
-
-                {/* Line Items */}
-                <div className="space-y-2 border-b border-dashed border-[#D4CBB8] dark:border-[#34244C] pb-3">
-                  {activeReceipt.items.map((item, idx) => (
-                    <div key={item.id || idx} className="flex justify-between gap-2 text-[11px]">
-                      <div>
-                        <p className="font-semibold">{item.productName}</p>
-                        {item.selectedVariant && (
-                          <p className="text-[10px] text-[#746B78] dark:text-[#9C8EB2]">
-                            {item.selectedVariant}
-                          </p>
-                        )}
-                        <p className="text-[10px] text-[#746B78] dark:text-[#9C8EB2] tabular-nums">
-                          {item.quantity} × {formatPosAmount(item.unitPrice, activeReceipt.currency)}
-                        </p>
-                      </div>
-                      <span className="font-semibold tabular-nums shrink-0">
-                        {formatPosAmount(item.subtotal, activeReceipt.currency)}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-
-                {/* Totals & Payment */}
-                <div className="space-y-1 text-[11px]">
-                  <div className="flex justify-between">
-                    <span className="text-[#746B78] dark:text-[#9C8EB2]">Subtotal</span>
-                    <span className="tabular-nums">
-                      {formatPosAmount(activeReceipt.subtotal, activeReceipt.currency)}
-                    </span>
-                  </div>
-                  {Number(activeReceipt.discountAmount || 0) > 0 && (
-                    <div className="flex justify-between text-emerald-700 dark:text-emerald-400">
-                      <span>
-                        Discount
-                        {activeReceipt.discountReason ? ` (${activeReceipt.discountReason})` : ''}
-                      </span>
-                      <span className="tabular-nums">
-                        -{formatPosAmount(Number(activeReceipt.discountAmount), activeReceipt.currency)}
-                      </span>
-                    </div>
-                  )}
-                  <div className="flex justify-between text-sm font-bold pt-1 border-t border-[#E4DDD0] dark:border-[#2D1E42]">
-                    <span>Total ({activeReceipt.currency})</span>
-                    <span className="font-serif text-[#9E751C] dark:text-[#F5D061] tabular-nums">
-                      {formatPosAmount(activeReceipt.totalAmount, activeReceipt.currency)}
-                    </span>
-                  </div>
-
-                  {activeReceipt.exchangeRateLrd && (
-                    <div className="flex justify-between text-[10px] text-[#746B78] dark:text-[#9C8EB2]">
-                      <span>Exchange Rate Snapshot</span>
-                      <span className="tabular-nums">
-                        1 USD = {Number(activeReceipt.exchangeRateLrd).toLocaleString()} LRD
-                        {activeReceipt.lrdRoundingStep ? ` (L$${activeReceipt.lrdRoundingStep})` : ''}
-                      </span>
-                    </div>
-                  )}
-
-                  <div className="pt-2 border-t border-dashed border-[#D4CBB8] dark:border-[#34244C] space-y-1">
-                    <div className="flex justify-between">
-                      <span className="text-[#746B78] dark:text-[#9C8EB2]">Payment Method</span>
-                      <span className="font-semibold">{activeReceipt.paymentMethod || 'Cash'}</span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span className="text-[#746B78] dark:text-[#9C8EB2]">Payment Status</span>
-                      <span
-                        className={`font-semibold ${
-                          activeReceipt.paymentStatus === 'Paid'
-                            ? 'text-emerald-700 dark:text-emerald-400'
-                            : 'text-amber-700 dark:text-amber-400'
-                        }`}
-                      >
-                        {activeReceipt.paymentStatus}
-                        {isDemoReceipt ? ' (Demo)' : ''}
-                      </span>
-                    </div>
-                    {activeReceipt.paymentReference && (
-                      <div className="flex justify-between">
-                        <span className="text-[#746B78] dark:text-[#9C8EB2]">Reference</span>
-                        <span className="font-mono">{activeReceipt.paymentReference}</span>
-                      </div>
-                    )}
-                    <div className="flex justify-between">
-                      <span className="text-[#746B78] dark:text-[#9C8EB2]">Amount Received</span>
-                      <span className="tabular-nums">
-                        {formatPosAmount(
-                          Number(activeReceipt.amountTendered ?? activeReceipt.totalAmount),
-                          activeReceipt.currency
-                        )}
-                      </span>
-                    </div>
-                    {Number(activeReceipt.changeDue || 0) > 0 && (
-                      <div className="flex justify-between font-semibold">
-                        <span>Change Due</span>
-                        <span className="tabular-nums">
-                          {formatPosAmount(Number(activeReceipt.changeDue), activeReceipt.currency)}
-                        </span>
-                      </div>
-                    )}
-                  </div>
-                </div>
-
-                <p className="text-center text-[10px] text-[#746B78] dark:text-[#9C8EB2] pt-2 border-t border-dashed border-[#D4CBB8] dark:border-[#34244C]">
-                  {isDemoReceipt
-                    ? 'DEMO TRANSACTION — NOT A REAL SALE · NOVALUXE Client Preview'
-                    : 'Thank you for shopping with NOVALUXE by Sennel!'}
-                </p>
-              </div>
-
-              {canSuperviseSales &&
-                activeReceipt.orderStatus !== 'Voided' &&
-                activeReceipt.orderStatus !== 'Refunded' &&
-                activeReceipt.orderStatus !== 'Cancelled' && (
-                  <div className="flex flex-wrap gap-2 no-print pt-1">
-                    {activeReceipt.paymentStatus !== 'Paid' && (
-                      <button
-                        type="button"
-                        disabled={isVerifyingPayment}
-                        onClick={() => handleVerifyPosPayment(activeReceipt)}
-                        className="flex-1 py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-[11px] flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
-                      >
-                        <CheckCircle2 className="w-3.5 h-3.5" />
-                        <span>
-                          {isVerifyingPayment
-                            ? 'Verifying...'
-                            : isDemoReceipt
-                              ? 'Simulate Payment Verify'
-                              : 'Verify External Payment'}
-                        </span>
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setVoidError(null);
-                        setVoidReasonInput('');
-                        setVoidModalTarget({ order: activeReceipt, action: 'void' });
-                      }}
-                      className="py-2 px-3 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800/50 text-red-700 dark:text-red-300 font-semibold text-[11px] flex items-center gap-1 cursor-pointer"
-                    >
-                      <Ban className="w-3.5 h-3.5" />
-                      <span>{isDemoReceipt ? 'Demo Void' : 'Void Sale'}</span>
-                    </button>
-                    {activeReceipt.paymentStatus === 'Paid' && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setVoidError(null);
-                          setVoidReasonInput('');
-                          setVoidModalTarget({ order: activeReceipt, action: 'refund' });
-                        }}
-                        className="py-2 px-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/50 text-amber-800 dark:text-amber-300 font-semibold text-[11px] cursor-pointer"
-                      >
-                        {isDemoReceipt ? 'Demo Refund' : 'Issue Refund'}
-                      </button>
-                    )}
-                  </div>
-                )}
-
-              <div className="flex gap-2.5 no-print">
-                <button
-                  type="button"
-                  onClick={() => window.print()}
-                  className="flex-1 py-2.5 px-4 rounded-xl bg-gradient-to-r from-[#8B42C9] to-[#C99A35] dark:from-[#A855F7] dark:to-[#CA8A04] text-white dark:text-[#0A0710] font-semibold text-xs flex items-center justify-center gap-1.5 shadow-md cursor-pointer"
-                >
-                  <Printer className="w-4 h-4" />
-                  <span>Print Receipt</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={closeReceiptModal}
-                  className="py-2.5 px-4 rounded-xl bg-[#FAF8F4] dark:bg-[#1A1227] border border-[#E4DDD0] dark:border-[#34244C] text-xs font-semibold cursor-pointer"
-                >
-                  {isDemoReceipt ? 'New Demo Sale' : 'New Sale'}
-                </button>
-              </div>
-            </div>
-          </div>
-        );
-      })()}
+          canSuperviseSales={canSuperviseSales}
+          isVerifyingPayment={isVerifyingPayment}
+          voidError={voidError}
+          onClose={() => {
+            if (isDemoMode) {
+              setCompletedDemoReceipt(null);
+            } else {
+              setCompletedReceipt(null);
+            }
+          }}
+          onVerifyPayment={handleVerifyPosPayment}
+          onRequestVoid={order => {
+            setVoidError(null);
+            setVoidReasonInput('');
+            setVoidModalTarget({ order, action: 'void' });
+          }}
+          onRequestRefund={order => {
+            setVoidError(null);
+            setVoidReasonInput('');
+            setVoidModalTarget({ order, action: 'refund' });
+          }}
+        />
+      )}
 
       {/* SUPERVISOR VOID / REFUND REASON MODAL */}
       {voidModalTarget && (
@@ -2227,7 +1947,7 @@ export const PosCheckoutView: React.FC<PosCheckoutViewProps> = ({
                           className="px-3 py-1.5 rounded-lg bg-[#FAF8F4] dark:bg-[#1A1227] border border-[#E4DDD0] dark:border-[#34244C] text-[11px] font-semibold hover:bg-[#F2EBDD] dark:hover:bg-[#251A38] flex items-center gap-1 cursor-pointer"
                         >
                           <Printer className="w-3 h-3" />
-                          <span>Receipt</span>
+                          <span>Print Preview</span>
                         </button>
                       </div>
                     </div>
